@@ -14,6 +14,8 @@ final class TrackpadOutput {
 
     let device: OutputDevice?
     let mode: Mode
+    /// The lid was closed when this opened, so an external trackpad came first.
+    let prefersExternal: Bool
     private let voice: MotorVoice?
     private var taps = TapRateLimiter()
     private var isMuted = false
@@ -22,7 +24,8 @@ final class TrackpadOutput {
 
     init(settings: Settings, surroundings: AudioSurroundings.State, onFailure: @escaping @Sendable () -> Void) {
         device = OutputDevice.current()
-        voice = MotorVoice(intensity: settings.intensity, preferExternal: Self.lidIsClosed, onFailure: onFailure)
+        prefersExternal = Self.lidIsClosed
+        voice = MotorVoice(intensity: settings.intensity, preferExternal: prefersExternal, onFailure: onFailure)
         // The motor's symbols loaded but no actuator opened: there's no Force Touch trackpad. Without the
         // symbols, as on a future macOS that drops them, AppKit taps still reach one.
         mode = voice != nil ? .motor : TrackpadActuator.isSupported ? .none : .taps
@@ -42,7 +45,7 @@ final class TrackpadOutput {
         guard let voice else { return }
         voice.player.setIntensity(settings.intensity)
         voice.configure(sensitivity: settings.sensitivity, followsVolume: settings.followsVolume)
-        let delay = Int64(device?.latencyNs ?? 0) + Int64(settings.syncOffsetMs) * 1_000_000
+        let delay = Int64(device?.latencyNs ?? 0) + Int64(settings.syncOffsetMs(for: device)) * 1_000_000
         voice.player.setLatency(UInt64(max(0, delay)))
     }
 
@@ -79,7 +82,7 @@ final class TrackpadOutput {
     }
 
     /// No built-in display is on: a closed MacBook, where an external trackpad is the one in use.
-    private static var lidIsClosed: Bool {
+    static var lidIsClosed: Bool {
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))

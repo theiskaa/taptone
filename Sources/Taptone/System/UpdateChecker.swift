@@ -29,8 +29,10 @@ enum UpdateChecker {
         var request = URLRequest(url: latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Taptone/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return .failed }
             let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
             let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
@@ -64,6 +66,7 @@ enum UpdateChecker {
         case .alertFirstButtonReturn:
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(installCommand, forType: .string)
+            NSAlert.inform("Command copied", "Paste it into Terminal and press Return. Taptone reopens when the update is in.")
         case .alertSecondButtonReturn:
             NSWorkspace.shared.open(release.page)
         default:

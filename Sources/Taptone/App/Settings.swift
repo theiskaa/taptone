@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TaptoneAudio
 import TaptoneCore
 
 /// Preferences shared by the menu, the main window, and the welcome window. Saved as they change.
@@ -11,8 +12,11 @@ final class Settings {
 
     var intensity: HapticIntensity { didSet { save(intensity.rawValue, "intensity") } }
     var sensitivity: BeatDetector.Sensitivity { didSet { save(sensitivity.rawValue, "sensitivity") } }
-    /// Added to the output's reported latency, for devices that report it wrong.
+    /// Added to the output's reported latency, for devices that report it wrong. The one adjustment
+    /// from before each output had its own; still used for an output that hasn't been adjusted.
     var syncOffsetMs: Int { didSet { save(syncOffsetMs, "syncOffsetMs") } }
+    /// Each output's own adjustment, by device UID: tuning a Bluetooth speaker leaves the built-in ones alone.
+    var syncOffsets: [String: Int] { didSet { save(syncOffsets, "syncOffsets") } }
     /// Haptics get weaker as the volume goes down. Off: they keep the same strength at any volume.
     var followsVolume: Bool { didSet { save(followsVolume, "followsVolume") } }
     /// Haptics pause while an app uses the microphone, as during a call.
@@ -45,6 +49,7 @@ final class Settings {
         intensity = defaults.string(forKey: "intensity").flatMap(HapticIntensity.init(rawValue:)) ?? .medium
         sensitivity = defaults.string(forKey: "sensitivity").flatMap(BeatDetector.Sensitivity.init(rawValue:)) ?? .normal
         syncOffsetMs = Self.syncOffsetRangeMs.clamped(defaults.integer(forKey: "syncOffsetMs"))
+        syncOffsets = (defaults.dictionary(forKey: "syncOffsets") as? [String: Int] ?? [:]).mapValues(Self.syncOffsetRangeMs.clamped)
         followsVolume = defaults.bool(forKey: "followsVolume")
         pausesDuringCalls = defaults.object(forKey: "pausesDuringCalls") as? Bool ?? true
         ignoredApps = defaults.stringArray(forKey: "ignoredApps") ?? []
@@ -52,6 +57,15 @@ final class Settings {
         checksForUpdates = defaults.object(forKey: "checksForUpdates") as? Bool ?? true
         pausedUntil = (defaults.object(forKey: "pausedUntil") as? Date).flatMap { $0 > .now ? $0 : nil }
         didShowWelcome = defaults.bool(forKey: "didShowWelcome")
+    }
+
+    func syncOffsetMs(for device: OutputDevice?) -> Int {
+        device?.uid.flatMap { syncOffsets[$0] } ?? syncOffsetMs
+    }
+
+    func setSyncOffsetMs(_ value: Int, for device: OutputDevice?) {
+        let value = Self.syncOffsetRangeMs.clamped(value)
+        if let uid = device?.uid { syncOffsets[uid] = value } else { syncOffsetMs = value }
     }
 
     private func save(_ value: Any?, _ key: String) {

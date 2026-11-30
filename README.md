@@ -55,12 +55,14 @@ This needs Xcode 16 or later (or the Swift 6 toolchain). It builds Taptone in re
 ## Getting started
 The first launch opens a welcome window. **Try the motor** plays four kicks, so you know what to feel for. Click **Continue** and allow system audio access when macOS asks; this is needed once. Then play something and rest a fingertip on the trackpad.
 
-Taptone lives in the menu bar and listens whenever it is open. With nothing playing it waits quietly, and it picks up again when audio starts. When the output changes, as when headphones connect, it follows the new one on its own. It pauses during sleep and screen lock, and while an app uses the microphone, as during a call.
+Taptone lives in the menu bar and listens whenever it is open, unless you paused it: a pause holds until you resume, across quitting and logging in. With nothing playing it waits quietly, and it picks up again when audio starts. When the output changes, as when headphones connect, it follows the new one on its own. It pauses during sleep and screen lock, and while an app uses the microphone, as during a call.
 
-Timing follows your output's reported latency, Bluetooth included, so the trackpad lines up with your ears. Volume doesn't change the strength: a quiet app, or the volume turned well down, feels as strong as full volume, unless you turn on **Follow volume**. Muting always stops it.
+Timing follows your output's reported latency, Bluetooth included, so the trackpad lines up with your ears. Volume doesn't change the strength: a quiet app, or the volume turned well down, feels as strong as full volume, unless you turn on **Follow volume**. Muting always stops it, and the menu says **Muted**.
+
+Only one Taptone runs at a time: opening another copy, such as a newer download, quits the one that was running.
 
 ## The menu
-The switch at the top pauses Taptone until you resume it, and ⌃⌥⌘P does the same from any app once **Pause shortcut** is on. Below it, a live row shows the sound on the trackpad and the bass note being played. **Intensity** sets how hard the trackpad plays, and **Kicks** how many drum hits come through. **Pause for 1 Hour** pauses it for a while, and quitting stops it.
+The switch at the top pauses Taptone until you resume it, and ⌃⌥⌘P does the same from any app once **Pause shortcut** is on. Below it, a live row shows the sound on the trackpad and the bass note being played. **Intensity** sets how hard the trackpad plays, and **Kicks** how many drum hits come through. **Pause for 1 Hour** pauses it for a while, and turns into **Resume** while Taptone is paused. Quitting stops it. **Diagnostics** holds a demo that draws generated kicks without touching the trackpad, and the welcome window.
 
 **Open Taptone** shows the main window, as does opening Taptone again from Finder or Spotlight: the bass note being played and the last 12 seconds, then every setting.
 
@@ -72,8 +74,8 @@ The switch at the top pauses Taptone until you resume it, and ⌃⌥⌘P does th
 | **Try the motor** | Four test kicks, with no audio. |
 | **Pause during calls** | On by default. Haptics pause while an app uses the microphone, and pick up again when the call ends. |
 | **Ignored apps** | Apps whose sound never reaches the trackpad. Safari and other WebKit browsers can't be told apart, so they can't be ignored. |
-| **Haptic delay** | Starts at the output's reported latency. If haptics feel early or late, adjust it 10 ms at a time. |
-| **Open at login** | Opens Taptone, listening, when you log in. |
+| **Haptic delay** | Starts at the output's reported latency. If haptics feel early or late, adjust it 10 ms at a time. Each output keeps its own adjustment. |
+| **Open at login** | Opens Taptone when you log in, listening unless you left it paused. |
 | **Pause shortcut** | ⌃⌥⌘P pauses or resumes from any app. |
 | **Check for updates** | Once a day, asks GitHub for the latest version. |
 
@@ -84,11 +86,11 @@ The switch at the top pauses Taptone until you resume it, and ⌃⌥⌘P does th
 tccutil reset All com.theiskaa.taptone
 ```
 
-**Nothing happens on the trackpad.** Check that *Force Click and haptic feedback* is on in Trackpad settings, then play the four test kicks with **Try the motor** in the main window. With the lid closed, Taptone plays on a connected Magic Trackpad.
+**Nothing happens on the trackpad.** Check that *Force Click and haptic feedback* is on in Trackpad settings, then play the four test kicks with **Try the motor** in the main window. With the lid closed, Taptone plays on a connected Magic Trackpad. A Magic Trackpad that connects after Taptone opened is picked up within half a minute.
 
 **Haptics stopped during a call, or with nothing playing.** **Pause during calls** holds haptics while any app uses the microphone, dictation apps included. Turn it off in the main window if that isn't what you want.
 
-**Haptics feel early or late.** Choose **Open Taptone** in the menu and adjust **Haptic delay**, 10 ms at a time.
+**Haptics feel early or late.** Choose **Open Taptone** in the menu and adjust **Haptic delay**, 10 ms at a time. The adjustment is kept for the output in use, so headphones and speakers can each have their own.
 
 **Logs.** Quit Taptone, open it again with diagnostics on, then watch what it does:
 

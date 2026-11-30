@@ -24,6 +24,8 @@ struct LiveCard: View {
                             .frame(height: 22)
                     }
                 }
+                // Silence since listening began may be macOS withholding the audio: offer the way to allow it.
+                if activity.needsAudioAccess { accessButtons }
                 footer
             }
         }
@@ -33,7 +35,8 @@ struct LiveCard: View {
     /// Only while something plays: waiting for audio draws a still, flat line.
     private var animates: Bool {
         switch activity.phase {
-        case .listening(true), .preview: true
+        case .listening(true): !activity.outputMuted
+        case .preview: true
         default: false
         }
     }
@@ -88,9 +91,10 @@ struct LiveCard: View {
         let output = activity.device?.name ?? "No output"
         switch activity.phase {
         case .off where activity.isPaused: return activity.pauseEnd.map { "Haptics resume at \($0)" } ?? "Haptics are paused"
-        case .off where activity.inCall: return "Listening resumes when the call ends"
+        case .off where activity.inCall: return "Listening resumes when the microphone is free"
         case .off: return "Press play to listen"
         case .starting: return "Connecting to \(output)"
+        case .listening where activity.outputMuted: return "Unmute \(output) to feel the bass"
         case .listening(true): return activity.usesMotor ? "Following the bass on \(output)" : "One tap per kick on \(output)"
         case .listening(false) where activity.hearsOnlySilence: return "If audio is playing, allow system audio access"
         case .listening(false): return "Play something on \(output)"
@@ -183,6 +187,7 @@ struct LiveCard: View {
                     .font(.system(size: 26, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText())
+                    .animation(.snappy, value: activity.history.kickCount)
                 Text(activity.phase == .preview ? "kicks detected" : "kicks played")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -205,14 +210,16 @@ struct LiveCard: View {
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
-            if needsAccess {
-                HStack {
-                    Button("Open Privacy & Security", action: actions.openPrivacySettings)
-                    Button("Why Taptone Needs This", action: actions.explainAudioAccess).buttonStyle(.link)
-                }
-            }
+            if needsAccess { accessButtons }
         }
         .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+    }
+
+    private var accessButtons: some View {
+        HStack {
+            Button("Open Privacy & Security", action: actions.openPrivacySettings)
+            Button("Why Taptone Needs This", action: actions.explainAudioAccess).buttonStyle(.link)
+        }
     }
 }
 

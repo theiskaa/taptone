@@ -2,18 +2,19 @@ import AppKit
 
 /// The status item: a trackpad with the sound on it, as in the app icon. While bass plays, the wave
 /// grows with the bass level in four steps; it never flashes on kicks.
-@MainActor
 enum TouchIcon {
     enum State: Hashable {
-        case off, connecting, waiting, listening(step: Int), taps, demo, failed
+        case off, paused, connecting, waiting, listening(step: Int), taps, demo, failed
     }
 
     private static let amplitudes = [1.1, 1.7, 2.3, 2.9]
-    private static var cache: [State: NSImage] = [:]
+    @MainActor private static var cache: [State: NSImage] = [:]
 
+    @MainActor
     static func image(_ state: State) -> NSImage {
         if let image = cache[state] { return image }
-        let image = NSImage(size: NSSize(width: 18, height: 16), flipped: true) { _ in
+        // AppKit may draw an image on any thread, so the handler and what it calls stay off the main actor.
+        let image = NSImage(size: NSSize(width: 18, height: 16), flipped: true) { @Sendable _ in
             NSColor.black.setStroke()
             NSColor.black.setFill()
             let pad = NSBezierPath(roundedRect: NSRect(x: 1.5, y: 2.5, width: 15, height: 11), xRadius: 3, yRadius: 3)
@@ -21,6 +22,16 @@ enum TouchIcon {
             pad.stroke()
             switch state {
             case .off: line(dashed: false, alpha: 0.5)
+            case .paused:
+                // A pause sign, so paused reads apart from waiting at a glance.
+                for x in [7.6, 10.4] {
+                    let bar = NSBezierPath()
+                    bar.move(to: NSPoint(x: x, y: 6))
+                    bar.line(to: NSPoint(x: x, y: 10))
+                    bar.lineWidth = 1.4
+                    bar.lineCapStyle = .round
+                    bar.stroke()
+                }
             case .connecting: line(dashed: true, alpha: 1)
             case .waiting: line(dashed: false, alpha: 1)
             case .taps: wave(amplitudes[0])

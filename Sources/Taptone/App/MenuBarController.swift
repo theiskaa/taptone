@@ -33,8 +33,16 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     /// Recent reconnects, so one that keeps happening stops instead.
     private var reconnects: [Date] = []
     private var liveTimer: Timer?
+    /// Ticks a second of `liveTimer`; zero while it's off.
+    private var liveRate = 0.0
     private var pauseTimer: Timer?
     private var updateTimer: Timer?
+    /// When the last update check failed, so nothing asks again within the hour.
+    private var updateFailedAt: Date?
+    private var trackpadTimer: Timer?
+    /// The status menu is open, or the main window is on screen: something shows the motor's state.
+    private var menuIsOpen = false
+    private var mainWindowShown = false
     private var quitTask: Task<Void, Never>?
 
     // Sleep, lock, and other users' sessions.
@@ -53,9 +61,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     /// Listening to resume after the kick test, and the failure to show again if it doesn't.
     private var resumesAfterKickTest = false
     private var failureBeforeKickTest: ActivityModel.Phase?
-    /// A Bluetooth trackpad can take a few seconds to come back after wake, so a missing one is
-    /// looked for again a few times before Taptone gives up.
+    /// A Bluetooth trackpad can take a few seconds to come back after wake, and a Magic Trackpad can
+    /// connect at any time, so a missing one is looked for again: quickly at first, then now and then.
     private var trackpadRetries = 0
+    private var retryingTrackpad = false
+    /// The setting as last seen, to tell when it's turned on in the middle of a call.
+    private var pausedDuringCalls = true
     /// The apps the running session ignores, so only a real change rewrites the tap.
     private var ignoredApps: Set<String> = []
 
@@ -65,7 +76,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     }
     private lazy var updateItem = item("Update Available…", #selector(checkForUpdates))
     private lazy var accessItem = item("Allow System Audio Access…", #selector(openPrivacySettings))
-    private lazy var pauseHourItem = item("Pause for 1 Hour", #selector(pauseForAnHour))
+    /// Pauses for an hour while listening; otherwise the way to resume from the keyboard.
+    private lazy var pauseItem = item("Pause for 1 Hour", #selector(pauseForAnHour))
     private lazy var previewItem = item("Preview Demo", #selector(togglePreview))
     private lazy var mainWindow: NSWindow = {
         let window = window("Taptone", MainView(activity: activity, settings: settings, actions: .init(
@@ -75,7 +87,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             toggleKickTest: { [weak self] in self?.toggleKickTest() },
             openTrackpadSettings: { NSWorkspace.shared.open(Self.trackpadSettings) },
             checkForUpdates: { [weak self] in self?.checkForUpdates() }
-        )), showsTitle: true)
+        )), showsTitle: true, resizesVertically: true)
         window.delegate = self
         return window
     }()
@@ -84,11 +96,14 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     // MARK: Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        quitOtherCopies()
         installMainMenu()
         installStatusMenu()
         settings.onChange = { [weak self] in self?.settingsChanged() }
+        pausedDuringCalls = settings.pausesDuringCalls
         activity.usesMotor = TrackpadActuator.isSupported
         activity.device = OutputDevice.current()
+        activity.outputMuted = surroundings.state.outputGain == 0
         microphoneWasInUse = surroundings.state.microphoneInUse
         applyShortcut()
         render()
@@ -114,6 +129,30 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         if Self.flag("open") { showMainWindow() }
         if Self.flag("welcome") { showWelcome() }
         scheduleUpdateCheck()
+    }
+
+    /// One Taptone at a time: two would both drive the motor. The copy just opened wins, so opening a
+    /// newer download replaces the one running, and the mover never replaces an app that's in use.
+    private func quitOtherCopies() {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0 != .current }
+        guard !others.isEmpty else { return }
+        others.forEach { $0.terminate() }
+        // Quitting closes the capture first, which can take a second.
+        let deadline = Date.now.addingTimeInterval(3)
+        while others.contains(where: { !$0.isTerminated }), .now < deadline {
+            RunLoop.current.run(mode: .default, before: .now.addingTimeInterval(0.05))
+        }
+    }
+
+    /// Allowing system audio happens in System Settings; coming back from there, try again.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        retryAfterAccess()
+    }
+
+    private func retryAfterAccess() {
+        guard case .failed(_, needsAccess: true) = activity.phase else { return }
+        autoStart()
     }
 
     /// Opening Taptone again, from Finder or Spotlight, shows its window: the way back in when the
@@ -173,7 +212,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private func start(_ source: CaptureEngine.Source) {
         guard quitTask == nil else { return }
         stop(updateMenu: false)
-        activity.inCall = false
+        // The demo leaves a call's pause as it is: listening still resumes when the call ends.
+        if source == .system { activity.inCall = false }
         activity.history = ActivityHistory()
         let id = UUID()
         var consumePCM: CaptureEngine.ConsumePCM?
@@ -188,6 +228,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
                 self.output = nil
                 activity.phase = .noTrackpad
                 render()
+                if !retryingTrackpad { trackpadRetries = 0 }
                 return retryTrackpad()
             }
             trackpadRetries = 0
@@ -196,13 +237,6 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         sessionID = id
         ignoredApps = Set(settings.ignoredApps)
         activity.phase = source == .system ? .starting : .preview
-        if activity.usesMotor || source == .demo {
-            let timer = Timer(timeInterval: 1 / 12, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshLive() }
-            }
-            RunLoop.main.add(timer, forMode: .common) // Keep ticking while the menu is open.
-            liveTimer = timer
-        }
         render()
         engine.start(id: id, source: source, sensitivity: settings.sensitivity, ignoring: ignoredApps,
                      consumePCM: consumePCM) { [weak self] event in
@@ -220,7 +254,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         output = nil
         liveTimer?.invalidate()
         liveTimer = nil
+        liveRate = 0
+        trackpadTimer?.invalidate()
+        trackpadTimer = nil
         lastAudible = nil
+        // The demo's kicks were drawn, never played: they don't stay on as "kicks played".
+        if activity.phase == .preview { activity.history = ActivityHistory() }
         activity.update(live: nil)
         activity.hearsOnlySilence = false
         activity.phase = .off
@@ -253,11 +292,35 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
     }
 
-    /// Twelve times a second while listening or in the demo: the live state for the window, header, and icon.
+    /// The live state for the icon, and for the header and the window while they're on show.
     private func refreshLive() {
-        if let reading = output?.reading() { activity.update(live: reading) }
-        renderIcon()
-        header.update(activity, settings: settings)
+        let reading = output?.reading()
+        renderIcon(reading)
+        // With the menu and the window closed, only the icon moves. The last refresh, as the timer
+        // stops, still goes through, so nothing is left showing a note that has ended.
+        guard menuIsOpen || mainWindowShown || liveTimer == nil else { return }
+        if let reading { activity.update(live: reading) }
+        if menuIsOpen { header.update(activity, settings: settings) }
+    }
+
+    /// The live displays tick only while something moves on them: bass on the motor, or the demo.
+    /// A dozen times a second steps the icon; an open menu or window gets a smoother thirty. Waiting
+    /// for audio, nothing wakes at all.
+    private func updateLiveTimer() {
+        let moving = activity.phase == .preview
+            || activity.phase == .listening(hasSound: true) && activity.usesMotor && !activity.outputMuted
+        let rate: Double = !moving ? 0 : menuIsOpen || mainWindowShown ? 30 : 12
+        guard rate != liveRate else { return }
+        liveRate = rate
+        liveTimer?.invalidate()
+        liveTimer = nil
+        guard rate > 0 else { return refreshLive() }
+        let timer = Timer(timeInterval: 1 / rate, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshLive() }
+        }
+        timer.tolerance = 0.2 / rate
+        RunLoop.main.add(timer, forMode: .common) // Keep ticking while the menu is open.
+        liveTimer = timer
     }
 
     /// Starts over after the output changes or the stream drops, unless that keeps happening.
@@ -279,22 +342,28 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
     }
 
-    /// Looks for the trackpad again after 2, 4, and 6 seconds, then waits for play.
+    /// Looks for the trackpad again after 2, 4, and 6 seconds, then every half minute.
     private func retryTrackpad() {
-        guard trackpadRetries < 3 else {
-            trackpadRetries = 0
-            return
-        }
         trackpadRetries += 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2 * trackpadRetries)) { [weak self] in
-            guard let self, self.activity.phase == .noTrackpad else { return }
-            self.autoStart()
+        let wait = trackpadRetries <= 3 ? 2 * trackpadRetries : 30
+        let timer = Timer(timeInterval: TimeInterval(wait), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.activity.phase == .noTrackpad else { return }
+                self.retryingTrackpad = true
+                self.autoStart()
+                self.retryingTrackpad = false
+            }
         }
+        timer.tolerance = TimeInterval(wait) / 10
+        RunLoop.main.add(timer, forMode: .common)
+        trackpadTimer = timer
     }
+
+    private static let motorStopped = "The trackpad motor stopped responding."
 
     private func motorFailed(_ id: UUID) {
         guard id == sessionID else { return }
-        fail("The trackpad motor stopped responding.")
+        fail(Self.motorStopped)
     }
 
     private func fail(_ message: String, needsAccess: Bool = false) {
@@ -322,7 +391,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
                 engine.ignore(ignoredApps, id: sessionID)
             }
         }
-        if !settings.pausesDuringCalls, activity.inCall {
+        let turnedOn = settings.pausesDuringCalls && !pausedDuringCalls
+        pausedDuringCalls = settings.pausesDuringCalls
+        if turnedOn, surroundings.state.microphoneInUse, activity.phase.isLive {
+            // Turned on in the middle of a call: this call counts too.
+            stop(updateMenu: false)
+            activity.inCall = true
+        } else if !settings.pausesDuringCalls, activity.inCall {
             activity.inCall = false
             autoStart()
         }
@@ -337,6 +412,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             log.info("Volume \(state.volume ?? -1, privacy: .public), muted \(state.isMuted, privacy: .public), microphone in use \(state.microphoneInUse, privacy: .public)")
         }
         output?.follow(state)
+        // A new output usually arrives with its own volume: keep the one on show current while idle.
+        if !activity.phase.isLive { activity.device = OutputDevice.current() }
+        if activity.outputMuted != (state.outputGain == 0) {
+            activity.outputMuted = state.outputGain == 0
+            render()
+        }
         let callStarted = state.microphoneInUse && !microphoneWasInUse
         let callEnded = !state.microphoneInUse && microphoneWasInUse
         microphoneWasInUse = state.microphoneInUse
@@ -435,8 +516,15 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             guard !Task.isCancelled, let self else { return }
             self.stop()
             self.activity.kickTest = .finished
-            // The motor just worked, so an earlier "no trackpad" or motor failure no longer holds.
-            self.failureBeforeKickTest = nil
+            // The motor just worked, so an earlier "no trackpad" or motor failure no longer holds:
+            // listen again. A failure to hear audio says nothing about the motor, and stays.
+            switch self.failureBeforeKickTest {
+            case .noTrackpad, .failed(Self.motorStopped, _):
+                self.failureBeforeKickTest = nil
+                self.resumesAfterKickTest = true
+            default:
+                break
+            }
             self.resumeAfterKickTest()
         }
     }
@@ -462,13 +550,14 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     // MARK: Updates
 
     /// Once a day, counted from the last check, so relaunching doesn't check again.
-    /// After a failed check (offline, rate limited), tries again in an hour instead.
-    private func scheduleUpdateCheck(retrying: Bool = false) {
+    /// After a failed check (offline, rate limited), not again for an hour, whatever reschedules it.
+    private func scheduleUpdateCheck() {
         updateTimer?.invalidate()
         updateTimer = nil
         guard settings.checksForUpdates else { return }
         let due = (settings.lastUpdateCheck ?? .distantPast).addingTimeInterval(UpdateChecker.interval)
-        let wait = retrying ? 60 * 60 : max(15, due.timeIntervalSinceNow)
+        let retry = updateFailedAt?.addingTimeInterval(60 * 60) ?? .distantPast
+        let wait = max(15, max(due, retry).timeIntervalSinceNow)
         let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkQuietly() }
         }
@@ -476,19 +565,24 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         updateTimer = timer
     }
 
-    /// Asks GitHub, shows a newer version in the menu, and schedules the next check.
-    private func checkForUpdate() async -> UpdateChecker.Outcome {
+    /// Asks GitHub, shows a newer version in the menu, and schedules the next check. Nil when a
+    /// check is already on its way.
+    private func checkForUpdate() async -> UpdateChecker.Outcome? {
+        guard !activity.isCheckingForUpdates else { return nil }
+        activity.isCheckingForUpdates = true
         let outcome = await UpdateChecker.check()
+        activity.isCheckingForUpdates = false
         if case .available(let release) = outcome {
             activity.availableUpdate = release
             render()
         }
         if case .failed = outcome {
-            scheduleUpdateCheck(retrying: true)
+            updateFailedAt = .now
         } else {
+            updateFailedAt = nil
             settings.lastUpdateCheck = .now
-            scheduleUpdateCheck()
         }
+        scheduleUpdateCheck()
         return outcome
     }
 
@@ -500,9 +594,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         if let release = activity.availableUpdate { return UpdateChecker.present(release) }
         Task {
             switch await checkForUpdate() {
-            case .available(let release): UpdateChecker.present(release)
-            case .upToDate: UpdateChecker.presentUpToDate()
-            case .failed: UpdateChecker.presentFailure()
+            case .available(let release)?: UpdateChecker.present(release)
+            case .upToDate?: UpdateChecker.presentUpToDate()
+            case .failed?: UpdateChecker.presentFailure()
+            case nil: break
             }
         }
     }
@@ -521,9 +616,21 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
                               name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         workspace.addObserver(self, selector: #selector(sessionDidBecomeActive),
                               name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        // Delivered at once: by default these wait until Taptone is the active app, which it rarely is.
         let screen = DistributedNotificationCenter.default()
-        screen.addObserver(self, selector: #selector(screenDidLock), name: .init("com.apple.screenIsLocked"), object: nil)
-        screen.addObserver(self, selector: #selector(screenDidUnlock), name: .init("com.apple.screenIsUnlocked"), object: nil)
+        screen.addObserver(self, selector: #selector(screenDidLock), name: .init("com.apple.screenIsLocked"),
+                           object: nil, suspensionBehavior: .deliverImmediately)
+        screen.addObserver(self, selector: #selector(screenDidUnlock), name: .init("com.apple.screenIsUnlocked"),
+                           object: nil, suspensionBehavior: .deliverImmediately)
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    /// Closing or opening the lid changes which trackpad is under the hand.
+    @objc private func screensChanged() {
+        if activity.phase == .noTrackpad { return autoStart() }
+        guard activity.phase.isLive, let output, output.prefersExternal != TrackpadOutput.lidIsClosed else { return }
+        start(.system)
     }
 
     @objc private func suspend() {
@@ -582,7 +689,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         menu.addItem(accessItem)
         menu.addItem(.separator())
         menu.addItem(item("Open Taptone", #selector(showMainWindow), key: "o"))
-        menu.addItem(pauseHourItem)
+        menu.addItem(pauseItem)
         menu.addItem(submenu("Diagnostics", [previewItem, item("Welcome…", #selector(showWelcome))]))
         menu.addItem(.separator())
         menu.addItem(item("About Taptone", #selector(showAbout)))
@@ -626,33 +733,49 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusItem.menu else { return }
+        menuIsOpen = true
         if !activity.phase.isLive { activity.device = OutputDevice.current() }
+        retryAfterAccess()
         render()
     }
 
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === statusItem.menu else { return }
+        menuIsOpen = false
+        updateLiveTimer()
+    }
+
     private func render() {
-        let status = "Taptone · \(activity.summary)"
-        statusItem.button?.toolTip = status
+        updateLiveTimer()
+        var status = "Taptone · \(activity.summary)"
         statusItem.button?.setAccessibilityLabel(status)
+        // The menu only has room for "Stopped listening"; the tooltip says why.
+        if case .failed(let problem, _) = activity.phase { status += "\n\(problem)" }
+        statusItem.button?.toolTip = status
         renderIcon()
         updateItem.isHidden = activity.availableUpdate == nil
         updateItem.title = activity.availableUpdate.map { "Update Available: \($0.version)…" } ?? "Update Available…"
         accessItem.isHidden = !activity.needsAudioAccess
-        pauseHourItem.isHidden = !activity.phase.isLive
+        pauseItem.isHidden = activity.phase == .preview
+        pauseItem.title = activity.phase.isLive ? "Pause for 1 Hour" : activity.isPaused ? "Resume" : "Start Listening"
+        pauseItem.action = activity.phase.isLive ? #selector(pauseForAnHour) : #selector(toggleHaptics)
         previewItem.title = activity.phase == .preview ? "Stop Demo" : "Preview Demo"
         previewItem.isEnabled = !activity.phase.isLive
         header.update(activity, settings: settings)
     }
 
-    private func renderIcon() {
+    /// `reading` is the motor's state when the caller already has it.
+    private func renderIcon(_ reading: HapticPlayer.Reading? = nil) {
         let state: TouchIcon.State = switch activity.phase {
-        case .off: .off
+        case .off: activity.isPaused ? .paused : .off
         case .starting: .connecting
         case .listening(false): .waiting
+        case .listening(true) where activity.outputMuted: .waiting
         case .listening(true) where !activity.usesMotor: .taps
         case .listening(true):
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                ? .listening(step: 1) : .listening(step: min(3, Int((activity.live?.body ?? 0) * 4)))
+                ? .listening(step: 1) : .listening(step: min(3, Int(((reading ?? output?.reading())?.body ?? 0) * 4)))
         case .preview: .demo
         case .failed, .noTrackpad: .failed
         }
@@ -669,7 +792,19 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     // MARK: Windows
 
-    @objc private func showMainWindow() { present(mainWindow) }
+    @objc private func showMainWindow() {
+        if !activity.phase.isLive { activity.device = OutputDevice.current() }
+        present(mainWindow)
+        mainWindowShown = true
+        updateLiveTimer()
+    }
+
+    /// Covered, minimized, hidden or closed, the window shows nothing, so nothing is drawn for it.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window !== welcomeWindow else { return }
+        mainWindowShown = window.occlusionState.contains(.visible)
+        updateLiveTimer()
+    }
 
     @objc private func showWelcome() {
         welcomeStartsListening = !settings.didShowWelcome
@@ -700,7 +835,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             guard !NSApp.windows.contains(where: { ($0.isVisible || $0.isMiniaturized) && $0.delegate === self }) else { return }
             NSApp.setActivationPolicy(.accessory)
         }
-        guard notification.object as? NSWindow === welcomeWindow else { return }
+        guard notification.object as? NSWindow === welcomeWindow else {
+            mainWindowShown = false
+            return updateLiveTimer()
+        }
         // Seen once it's closed, so quitting during the first welcome shows it again next time.
         if !settings.didShowWelcome { settings.didShowWelcome = true }
         // The welcome's kick test ends with it; one run from the main window carries on.
@@ -745,8 +883,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         return host
     }
 
-    private func window<Content: View>(_ title: String, _ view: Content, showsTitle: Bool) -> NSWindow {
-        let window = NSWindow(contentViewController: hosting(view))
+    /// `resizesVertically`: the view scrolls, so the window can be shorter than its content, as it
+    /// has to be on a small display, and it remembers where it was left.
+    private func window<Content: View>(_ title: String, _ view: Content, showsTitle: Bool,
+                                       resizesVertically: Bool = false) -> NSWindow {
+        let host = hosting(view)
+        if resizesVertically { host.sizingOptions = [.minSize, .maxSize] }
+        let window = NSWindow(contentViewController: host)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.isReleasedWhenClosed = false
@@ -755,7 +898,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             window.titlebarAppearsTransparent = true
             window.styleMask.remove(.miniaturizable)
         }
+        if resizesVertically {
+            window.styleMask.insert(.resizable)
+            let room = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? MainView.idealHeight
+            window.setContentSize(NSSize(width: MainView.width, height: min(MainView.idealHeight, room)))
+        }
         window.center()
+        if resizesVertically { window.setFrameAutosaveName(title) }
         return window
     }
 

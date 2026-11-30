@@ -20,6 +20,7 @@ struct KickTestView: View {
                 Button("Trackpad Settings…", action: openTrackpadSettings).buttonStyle(.link)
             }
             Button(button, action: toggle)
+                .accessibilityLabel(activity.kickTest == .idle ? "Try the motor" : button)
         }
     }
 

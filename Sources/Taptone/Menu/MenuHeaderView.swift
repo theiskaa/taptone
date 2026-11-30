@@ -111,7 +111,7 @@ final class MenuHeaderView: NSView {
 
         // The row always stays; a flat line means nothing is playing on the trackpad. The demo has
         // no motor, so its wave swells with each generated kick.
-        let live = activity.phase.isLive ? activity.live : nil
+        let live = activity.phase.isLive && !activity.outputMuted ? activity.live : nil
         wave.level = activity.phase == .preview ? activity.kickLevel(now: HostClock.nowNs()) : live?.shownLevel ?? 0
         wave.carrierHz = live?.carrierHz ?? HapticSynth.restingHz
         wave.needsDisplay = true
@@ -125,6 +125,7 @@ final class MenuHeaderView: NSView {
     private func liveText(_ activity: ActivityModel, _ live: HapticPlayer.Reading?) -> String {
         if activity.phase == .preview { return "Demo" }
         guard activity.phase.isLive else { return "—" }
+        if activity.outputMuted { return "Muted" }
         guard activity.usesMotor else { return "Kicks only" }
         guard let live, live.body >= HapticSynth.bodyGate else { return "No bass" }
         let hertz = "\(Int(live.carrierHz.rounded())) Hz"

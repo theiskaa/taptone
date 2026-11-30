@@ -13,6 +13,10 @@ struct MainView: View {
         let checkForUpdates: () -> Void
     }
 
+    static let width: CGFloat = 480
+    /// Tall enough to show every setting; the window can be shorter, and then the form scrolls.
+    static let idealHeight: CGFloat = 760
+
     let activity: ActivityModel
     @Bindable var settings: Settings
     let actions: Actions
@@ -33,6 +37,7 @@ struct MainView: View {
                 Picker("Kicks", selection: $settings.sensitivity) {
                     ForEach(BeatDetector.Sensitivity.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
+                .pickerStyle(.segmented)
                 Toggle(isOn: $settings.followsVolume) {
                     Text("Follow volume")
                     Text("Haptics get weaker as you turn the sound down. Off, they keep the same strength at any volume. Muting always stops them.")
@@ -53,7 +58,7 @@ struct MainView: View {
                     Text(activity.device.map { "\($0.name), \($0.connection.title)" } ?? "None")
                 }
                 LabeledContent {
-                    Stepper(value: $settings.syncOffsetMs, in: Settings.syncOffsetRangeMs, step: Settings.syncOffsetStepMs) {
+                    Stepper(value: offset, in: offsetRange, step: Settings.syncOffsetStepMs) {
                         Text(delay).monospacedDigit()
                     }
                 } label: {
@@ -86,28 +91,47 @@ struct MainView: View {
                     if let update = activity.availableUpdate {
                         Button("Get \(update.version)…", action: actions.checkForUpdates)
                     } else {
+                        if activity.isCheckingForUpdates { ProgressView().controlSize(.small) }
                         Button("Check Now", action: actions.checkForUpdates)
+                            .disabled(activity.isCheckingForUpdates)
                     }
                 }
             }
         }
         .formStyle(.grouped)
         .tint(Brand.tint)
-        .frame(width: 480, height: 760)
+        .frame(width: Self.width)
+        .frame(minHeight: 420, idealHeight: Self.idealHeight, maxHeight: .infinity)
         .onAppear { opensAtLogin = LoginItem.isEnabled }
+        // Allowing a login item happens in System Settings: read it again on the way back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            opensAtLogin = LoginItem.isEnabled
+        }
     }
 
-    private var delay: String {
-        let reported = activity.device.map { Int($0.latencyNs / 1_000_000) } ?? 0
-        return "\(max(0, reported + settings.syncOffsetMs)) ms"
+    /// The adjustment for the output in use: each output keeps its own.
+    private var offset: Binding<Int> {
+        Binding { settings.syncOffsetMs(for: activity.device) } set: { settings.setSyncOffsetMs($0, for: activity.device) }
     }
+
+    private var reportedMs: Int { activity.device.map { Int($0.latencyNs / 1_000_000) } ?? 0 }
+
+    /// Stops where the delay reaches zero: haptics can't play before the sound is there to hear.
+    private var offsetRange: ClosedRange<Int> {
+        let step = Settings.syncOffsetStepMs
+        let floor = max(Settings.syncOffsetRangeMs.lowerBound, -((reportedMs + step - 1) / step) * step)
+        return min(floor, offset.wrappedValue)...Settings.syncOffsetRangeMs.upperBound
+    }
+
+    private var delay: String { "\(max(0, reportedMs + offset.wrappedValue)) ms" }
 
     private var delayNote: String {
-        let offset = settings.syncOffsetMs
+        let offset = offset.wrappedValue
+        let output = activity.device?.name ?? "the output"
         var note = switch offset {
         case 0: "Matches the output’s reported latency, so you feel it as you hear it."
-        case 1...: "\(offset) ms later than the output reports."
-        default: "\(-offset) ms earlier than the output reports."
+        case 1...: "\(offset) ms later than \(output) reports."
+        default: "\(-offset) ms earlier than \(output) reports."
         }
         if activity.device?.connection == .airPlay { note += " AirPlay delay varies, so adjust it until kicks line up." }
         return note
@@ -149,9 +173,19 @@ private struct IgnoredAppsView: View {
         panel.prompt = "Ignore"
         NSApp.activate()
         guard panel.runModal() == .OK else { return }
+        var unsupported: [String] = []
         for url in panel.urls {
             guard let id = Bundle(url: url)?.bundleIdentifier, !apps.contains(id) else { continue }
+            // Safari plays through a WebKit process it shares with other apps, so ignoring it does nothing.
+            guard !id.hasPrefix("com.apple.Safari") else {
+                unsupported.append(FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""))
+                continue
+            }
             apps.append(id)
+        }
+        if !unsupported.isEmpty {
+            NSAlert.inform("\(unsupported.formatted()) can’t be ignored",
+                           "WebKit browsers play through a process they share, so Taptone can’t tell their sound apart.")
         }
     }
 

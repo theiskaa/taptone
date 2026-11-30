@@ -22,6 +22,8 @@ public struct OutputDevice: Sendable {
     public static let maximumLatencyNs: UInt64 = 500_000_000
 
     public let name: String
+    /// Stays the same across reconnects and restarts, so a setting can belong to one output.
+    public let uid: String?
     public let connection: Connection
     public let latencyNs: UInt64
 
@@ -33,6 +35,7 @@ public struct OutputDevice: Sendable {
             .map { Double(read(device, $0, as: UInt32.self) ?? 0) }
             .reduce(0, +) + Double(firstStreamLatency(device) ?? 0)
         return OutputDevice(name: AudioProperty.string(device, kAudioObjectPropertyName) ?? "Unknown output",
+                            uid: AudioProperty.string(device, kAudioDevicePropertyDeviceUID),
                             connection: connection(AudioProperty.read(device, kAudioDevicePropertyTransportType, as: UInt32.self)),
                             latencyNs: min(maximumLatencyNs, UInt64(frames / rate * 1_000_000_000)))
     }

@@ -40,6 +40,8 @@ final class ActivityModel {
     /// Kicks play on the trackpad motor rather than as AppKit taps.
     var usesMotor = false
     var device: OutputDevice?
+    /// The output is muted or turned all the way down, so nothing reaches the trackpad.
+    var outputMuted = false
     /// The motor's live state, refreshed a dozen times a second while listening.
     private(set) var live: HapticPlayer.Reading?
     /// The bass note on show. The player already holds a note through a moment without pitch.
@@ -51,10 +53,11 @@ final class ActivityModel {
     var hearsOnlySilence = false
     /// The pause shortcut is on, but another app already owns it.
     var shortcutTaken = false
+    var isCheckingForUpdates = false
 
     func update(live reading: HapticPlayer.Reading?) {
         live = reading
-        guard case .listening(true) = phase, usesMotor, let reading, reading.body >= HapticSynth.bodyGate,
+        guard case .listening(true) = phase, usesMotor, !outputMuted, let reading, reading.body >= HapticSynth.bodyGate,
               let pitch = reading.pitchHz else {
             note = nil
             return
@@ -65,9 +68,10 @@ final class ActivityModel {
     var title: String {
         switch phase {
         case .off where isPaused: "Paused"
-        case .off where inCall: "Paused for a call"
+        case .off where inCall: "Paused, microphone in use"
         case .off: "Not listening"
         case .starting: "Starting…"
+        case .listening where outputMuted: "Muted"
         case .listening(true): usesMotor ? "Listening" : "Listening, taps only"
         case .listening(false) where hearsOnlySilence: "Hearing only silence"
         case .listening(false): "Waiting for audio"
