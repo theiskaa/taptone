@@ -1,5 +1,6 @@
 import CoreFoundation
 import Darwin
+import IOKit
 import TaptoneCore
 
 /// The Force Touch motor, driven through Apple's private MultitouchSupport framework.
@@ -13,25 +14,62 @@ public final class TrackpadActuator: HapticOutput, @unchecked Sendable {
     private let actuator: CFTypeRef
     private let devices: CFArray
     private var isOpen = true
+    /// What the driver answered to the last segment: zero when it took it. For diagnostics.
+    public private(set) var lastStatus: Int32 = 0
 
-    /// Opens the built-in trackpad's motor, or the first external Force Touch trackpad. With
-    /// `preferExternal`, as when the lid is closed, an external trackpad comes first.
-    public static func open(preferExternal: Bool = false) -> TrackpadActuator? {
-        guard let symbols = Symbols.shared, let list = symbols.deviceList()?.takeRetainedValue() else { return nil }
-        var candidates: [(id: UInt64, builtIn: Bool)] = []
+    /// The trackpads with a motor that are connected now, the built-in one first.
+    /// The system's device registry says which multitouch devices have a motor (a Magic Mouse is one that
+    /// doesn't), and gives the external ones a name and a serial. Where it says nothing, as when the lookup
+    /// isn't there, every device is listed under a plain name, and `open` finds out which ones play.
+    public static func trackpads() -> [Trackpad] {
+        guard let symbols = Symbols.shared, let list = symbols.deviceList()?.takeRetainedValue() else { return [] }
+        var found: [(trackpad: Trackpad, hasMotor: Bool?)] = []
         for index in 0..<CFArrayGetCount(list) {
             guard let raw = CFArrayGetValueAtIndex(list, index) else { continue }
             let device = UnsafeMutableRawPointer(mutating: raw)
             var id: UInt64 = 0
-            if symbols.deviceID(device, &id) == 0 { candidates.append((id, symbols.isBuiltIn(device))) }
+            guard symbols.deviceID(device, &id) == 0 else { continue }
+            let builtIn = symbols.isBuiltIn(device)
+            let entry = symbols.service?(device) ?? 0
+            let name = builtIn ? nil : (property(entry, "Product") as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let trackpad = Trackpad(id: id, isBuiltIn: builtIn, name: name ?? (builtIn ? Trackpad.builtInName : "External Trackpad"),
+                                    serial: builtIn ? nil : property(entry, "SerialNumber") as? String)
+            found.append((trackpad, property(entry, "ActuationSupported") as? Bool))
         }
-        let first = !preferExternal
-        for candidate in candidates.sorted(by: { $0.builtIn == first && $1.builtIn != first }) {
-            guard let actuator = symbols.makeActuator(candidate.id)?.takeRetainedValue(),
-                  symbols.openActuator(actuator) == 0 else { continue }
-            return TrackpadActuator(symbols: symbols, actuator: actuator, devices: list)
+        // Trust the registry once it vouches for any device. A macOS that doesn't say keeps them all,
+        // bar what names itself a mouse: a Magic Mouse is a multitouch device with no motor.
+        if found.contains(where: { $0.hasMotor == true }) {
+            found.removeAll { $0.hasMotor != true && !$0.trackpad.isBuiltIn }
+        } else {
+            found.removeAll { !$0.trackpad.isBuiltIn && $0.trackpad.name.localizedCaseInsensitiveContains("mouse") }
         }
-        return nil
+        // A steady order whatever order the system lists them in: built-in first, then by name.
+        var trackpads = found.map(\.trackpad).sorted {
+            ($0.isBuiltIn ? 0 : 1, $0.name, $0.id) < ($1.isBuiltIn ? 0 : 1, $1.name, $1.id)
+        }
+        // Without serials, two of one name couldn't be told apart, or chosen: number them.
+        var seen: [String: Int] = [:]
+        for index in trackpads.indices where trackpads[index].serial == nil && !trackpads[index].isBuiltIn {
+            let trackpad = trackpads[index]
+            seen[trackpad.name, default: 0] += 1
+            if let count = seen[trackpad.name], count > 1 {
+                trackpads[index] = Trackpad(id: trackpad.id, isBuiltIn: false, name: "\(trackpad.name) \(count)")
+            }
+        }
+        return trackpads
+    }
+
+    /// Opens one trackpad's motor. Nil when it has gone, or has no motor after all.
+    public static func open(_ trackpad: Trackpad) -> TrackpadActuator? {
+        guard let symbols = Symbols.shared, let list = symbols.deviceList()?.takeRetainedValue(),
+              let actuator = symbols.makeActuator(trackpad.id)?.takeRetainedValue(),
+              symbols.openActuator(actuator) == 0 else { return nil }
+        return TrackpadActuator(symbols: symbols, actuator: actuator, devices: list)
+    }
+
+    private static func property(_ entry: io_registry_entry_t, _ key: String) -> Any? {
+        guard entry != 0 else { return nil }
+        return IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 
     private init(symbols: Symbols, actuator: CFTypeRef, devices: CFArray) {
@@ -55,7 +93,8 @@ public final class TrackpadActuator: HapticOutput, @unchecked Sendable {
         guard let actuation = symbols.makeActuation(description as CFDictionary, 0) else { return false }
         defer { Unmanaged<AnyObject>.fromOpaque(actuation).release() }
         let target = Unmanaged.passUnretained(actuator).toOpaque()
-        return symbols.actuate(actuation, target, 0, level, 0) == 0
+        lastStatus = symbols.actuate(actuation, target, 0, level, 0)
+        return lastStatus == 0
     }
 
     @discardableResult
@@ -74,6 +113,7 @@ private struct Symbols: @unchecked Sendable {
     typealias ActuatorCall = @convention(c) (CFTypeRef) -> Int32
     typealias MakeActuation = @convention(c) (CFDictionary, Int32) -> UnsafeMutableRawPointer?
     typealias Actuate = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt32, Float, Float) -> Int32
+    typealias Service = @convention(c) (UnsafeMutableRawPointer) -> io_service_t
 
     let deviceList: DeviceList
     let isBuiltIn: IsBuiltIn
@@ -83,6 +123,9 @@ private struct Symbols: @unchecked Sendable {
     let closeActuator: ActuatorCall
     let makeActuation: MakeActuation
     let actuate: Actuate
+    /// A device's entry in the system registry, not retained. Only used to name and sort out trackpads,
+    /// so the motor works without it.
+    let service: Service?
 
     /// Loaded once and never unloaded.
     static let shared: Symbols? = {
@@ -101,6 +144,7 @@ private struct Symbols: @unchecked Sendable {
               let actuate = load("MTActuationActuate", as: Actuate.self) else { return nil }
         return Symbols(deviceList: deviceList, isBuiltIn: isBuiltIn, deviceID: deviceID, makeActuator: makeActuator,
                        openActuator: openActuator, closeActuator: closeActuator,
-                       makeActuation: makeActuation, actuate: actuate)
+                       makeActuation: makeActuation, actuate: actuate,
+                       service: load("MTDeviceGetService", as: Service.self))
     }()
 }

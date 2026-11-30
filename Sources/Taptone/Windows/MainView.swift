@@ -27,7 +27,7 @@ struct MainView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            StageView(activity: activity, actions: actions)
+            StageView(activity: activity, actions: actions, namesTrackpad: offersTrackpadChoice)
                 .padding(.horizontal, 26)
                 .padding(.top, 44) // Under the title bar, which the content runs beneath.
                 .padding(.bottom, 26)
@@ -66,14 +66,27 @@ struct MainView: View {
                         }
                         .segmented()
                     }
+                    if offersTrackpadChoice {
+                        RowDivider()
+                        SettingRow("Trackpad", detail: trackpadNote) {
+                            Picker("Trackpad", selection: $settings.trackpadChoice) {
+                                // The caption says when the chosen one is away, so its row needn't.
+                                ForEach(TrackpadChoice.options(saved: settings.trackpadChoice, among: activity.trackpads)) {
+                                    Text($0.title).tag($0.choice)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                    }
                     RowDivider()
                     SettingRow("Follow volume", detail: "Weaker as the volume goes down. Off, full strength at any volume. Muting always stops it.") {
                         Toggle("Follow volume", isOn: $settings.followsVolume).switched()
                             .disabled(!activity.usesMotor)
                     }
                     RowDivider()
-                    KickTestView(activity: activity, toggle: actions.toggleKickTest,
-                                 openTrackpadSettings: actions.openTrackpadSettings)
+                    KickTestView(activity: activity, trackpad: offersTrackpadChoice ? activity.nextTrackpad?.spokenName : nil,
+                                 toggle: actions.toggleKickTest, openTrackpadSettings: actions.openTrackpadSettings)
                         .padding(.horizontal, 14).padding(.vertical, 11)
                 }
                 SettingsCard("Listening", symbol: "ear") {
@@ -134,6 +147,28 @@ struct MainView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.never)
+    }
+
+    private var offersTrackpadChoice: Bool { activity.offersTrackpadChoice(settings.trackpadChoice) }
+
+    /// What Automatic does, or why the chosen trackpad isn't the one playing.
+    private var trackpadNote: String? {
+        let choice = settings.trackpadChoice
+        let hasBuiltIn = activity.trackpads.contains(where: \.isBuiltIn)
+        if choice == .automatic {
+            return hasBuiltIn ? "The built-in one, or an external one while the lid is closed." : "The first of the trackpads connected."
+        }
+        if let chosen = choice.chosen(among: activity.trackpads, lidClosed: activity.lidClosed) {
+            // Listed, yet another one is playing: its motor didn't open.
+            guard let playing = activity.playingTrackpad, playing != chosen else { return nil }
+            return "\(chosen.name) isn’t responding, so \(playing.spokenName) plays."
+        }
+        guard let instead = activity.nextTrackpad?.spokenName else { return "No trackpad with a motor is connected." }
+        switch choice {
+        case .external(_, let name): return "\(name) isn’t connected, so \(instead) plays."
+        case .builtIn where hasBuiltIn: return "The lid is closed, so \(instead) plays."
+        default: return "This Mac has no built-in trackpad, so \(instead) plays."
+        }
     }
 
     /// The adjustment for the output in use: each output keeps its own.

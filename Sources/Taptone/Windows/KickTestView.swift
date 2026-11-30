@@ -5,6 +5,8 @@ import TaptoneCore
 /// The welcome shows it as a panel; the main window as a row.
 struct KickTestView: View {
     let activity: ActivityModel
+    /// The trackpad the kicks will play on, named where there's more than one.
+    var trackpad: String?
     let toggle: () -> Void
     let openTrackpadSettings: () -> Void
 
@@ -37,7 +39,7 @@ struct KickTestView: View {
 
     private var detail: String {
         switch activity.kickTest {
-        case .idle: "Four kicks, one a second. No audio needed."
+        case .idle: trackpad.map { "Four kicks on \($0), one a second. No audio needed." } ?? "Four kicks, one a second. No audio needed."
         case .running: "Feel for a thump."
         case .finished: "Felt nothing? Turn on Force Click and haptic feedback in Trackpad Settings."
         case .failed: "Try again, or restart your Mac if it keeps happening."

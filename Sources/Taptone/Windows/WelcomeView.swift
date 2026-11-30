@@ -40,7 +40,8 @@ struct WelcomeView: View {
             }
             .padding(.top, 28)
 
-            KickTestView(activity: activity, toggle: actions.toggleKickTest,
+            KickTestView(activity: activity, trackpad: activity.trackpads.count >= 2 ? activity.nextTrackpad?.spokenName : nil,
+                         toggle: actions.toggleKickTest,
                          openTrackpadSettings: actions.openTrackpadSettings)
                 .padding(12)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))

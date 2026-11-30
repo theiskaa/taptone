@@ -17,6 +17,8 @@ final class Settings {
     var syncOffsetMs: Int { didSet { save(syncOffsetMs, "syncOffsetMs") } }
     /// Each output's own adjustment, by device UID: tuning a Bluetooth speaker leaves the built-in ones alone.
     var syncOffsets: [String: Int] { didSet { save(syncOffsets, "syncOffsets") } }
+    /// Which trackpad plays, where there's more than one.
+    var trackpadChoice: TrackpadChoice { didSet { saveTrackpadChoice() } }
     /// Haptics get weaker as the volume goes down. Off: they keep the same strength at any volume.
     var followsVolume: Bool { didSet { save(followsVolume, "followsVolume") } }
     /// Haptics pause while an app uses the microphone, as during a call.
@@ -50,6 +52,12 @@ final class Settings {
         sensitivity = defaults.string(forKey: "sensitivity").flatMap(BeatDetector.Sensitivity.init(rawValue:)) ?? .normal
         syncOffsetMs = Self.syncOffsetRangeMs.clamped(defaults.integer(forKey: "syncOffsetMs"))
         syncOffsets = (defaults.dictionary(forKey: "syncOffsets") as? [String: Int] ?? [:]).mapValues(Self.syncOffsetRangeMs.clamped)
+        trackpadChoice = switch defaults.string(forKey: "trackpad") {
+        case "builtIn": .builtIn
+        case "external": .external(serial: defaults.string(forKey: "trackpadSerial"),
+                                   name: defaults.string(forKey: "trackpadName") ?? "External Trackpad")
+        default: .automatic
+        }
         followsVolume = defaults.bool(forKey: "followsVolume")
         pausesDuringCalls = defaults.object(forKey: "pausesDuringCalls") as? Bool ?? true
         ignoredApps = defaults.stringArray(forKey: "ignoredApps") ?? []
@@ -66,6 +74,19 @@ final class Settings {
     func setSyncOffsetMs(_ value: Int, for device: OutputDevice?) {
         let value = Self.syncOffsetRangeMs.clamped(value)
         if let uid = device?.uid { syncOffsets[uid] = value } else { syncOffsetMs = value }
+    }
+
+    private func saveTrackpadChoice() {
+        var (kind, serial, name): (String?, String?, String?) = (nil, nil, nil)
+        switch trackpadChoice {
+        case .automatic: break
+        case .builtIn: kind = "builtIn"
+        case .external(let itsSerial, let itsName): (kind, serial, name) = ("external", itsSerial, itsName)
+        }
+        defaults.set(kind, forKey: "trackpad")
+        defaults.set(serial, forKey: "trackpadSerial")
+        defaults.set(name, forKey: "trackpadName")
+        onChange()
     }
 
     private func save(_ value: Any?, _ key: String) {

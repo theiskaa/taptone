@@ -23,6 +23,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private let activity = ActivityModel()
     private lazy var surroundings = AudioSurroundings { [weak self] in self?.surroundingsChanged($0) }
     private lazy var hotKey = HotKey { [weak self] in self?.toggleHaptics() }
+    /// Nil when IOKit won't say when trackpads come and go; then a missing one is looked for on a timer.
+    private lazy var trackpadWatcher = TrackpadWatcher { [weak self] in self?.trackpadsChanged() }
 
     // A live session or the kick test, never both.
     private var sessionID: UUID?
@@ -67,6 +69,19 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private var retryingTrackpad = false
     /// The setting as last seen, to tell when it's turned on in the middle of a call.
     private var pausedDuringCalls = true
+    /// The trackpad choice as last seen, so only a change of it looks for another trackpad.
+    private var trackpadChoice = TrackpadChoice.automatic
+    /// The rows of the Trackpad submenu, by menu item tag.
+    private var trackpadOptions: [TrackpadChoice.Option] = []
+    /// Trackpads whose motor stopped answering while still connected: passed over until the list of
+    /// trackpads changes, the Mac wakes, or play is pressed.
+    private var unresponsiveTrackpads: Set<UInt64> = []
+    /// Without a watcher, trackpads coming and going are looked for on a timer.
+    private var trackpadPoll: Timer?
+    /// A trackpad passed over is given another chance after half a minute.
+    private var unresponsiveTimer: Timer?
+    /// The order of trackpads when it was last looked at, to tell a real change from a second look.
+    private var lastTrackpadOrder: [UInt64] = []
     /// The apps the running session ignores, so only a real change rewrites the tap.
     private var ignoredApps: Set<String> = []
 
@@ -79,6 +94,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     /// Pauses for an hour while listening; otherwise the way to resume from the keyboard.
     private lazy var pauseItem = item("Pause for 1 Hour", #selector(pauseForAnHour))
     private lazy var previewItem = item("Preview Demo", #selector(togglePreview))
+    private lazy var trackpadItem = submenu("Trackpad", [])
     private lazy var mainWindow: NSWindow = {
         let window = window("Taptone", MainView(activity: activity, settings: settings, actions: .init(
             toggleHaptics: { [weak self] in self?.toggleHaptics() },
@@ -101,7 +117,17 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         installStatusMenu()
         settings.onChange = { [weak self] in self?.settingsChanged() }
         pausedDuringCalls = settings.pausesDuringCalls
+        trackpadChoice = settings.trackpadChoice
         activity.usesMotor = TrackpadActuator.isSupported
+        _ = trackpadOrder()
+        if trackpadWatcher == nil {
+            let poll = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.trackpadsChanged() }
+            }
+            poll.tolerance = 5
+            RunLoop.main.add(poll, forMode: .common)
+            trackpadPoll = poll
+        }
         activity.device = OutputDevice.current()
         activity.outputMuted = surroundings.state.outputGain == 0
         microphoneWasInUse = surroundings.state.microphoneInUse
@@ -226,6 +252,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             }
             guard output.mode != .none else {
                 self.output = nil
+                // Nothing left to play on because of what was passed over: that's the motor, not a missing trackpad.
+                if !unresponsiveTrackpads.isEmpty {
+                    unresponsiveTrackpads = []
+                    return fail(Self.motorStopped)
+                }
                 activity.phase = .noTrackpad
                 render()
                 if !retryingTrackpad { trackpadRetries = 0 }
@@ -233,6 +264,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             }
             trackpadRetries = 0
             consumePCM = output.consumePCM
+            // The one that should play is listed, but its motor didn't open: it can take a few seconds to
+            // answer after it connects. Look again, rather than stay on the fallback for the session.
+            if let preferred = activity.nextTrackpad, output.trackpad?.id != preferred.id, !probedTrackpad {
+                retryPreferredTrackpad(preferred)
+            }
         }
         sessionID = id
         ignoredApps = Set(settings.ignoredApps)
@@ -250,6 +286,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         kickTest?.cancel()
         kickTest = nil
         if case .running = activity.kickTest { activity.kickTest = .idle }
+        if diagnostics, let output, let reading = output.reading() {
+            log.info("\(output.trackpad?.name ?? "Trackpad", privacy: .public): pace \(Double(reading.paceNs) / 1e6, format: .fixed(precision: 1), privacy: .public) ms, \(reading.refusals, privacy: .public) segments refused, \(reading.kicks, privacy: .public) kicks")
+        }
         output?.stop()
         output = nil
         liveTimer?.invalidate()
@@ -258,6 +297,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         trackpadTimer?.invalidate()
         trackpadTimer = nil
         lastAudible = nil
+        activity.playingTrackpad = nil
         // The demo's kicks were drawn, never played: they don't stay on as "kicks played".
         if activity.phase == .preview { activity.history = ActivityHistory() }
         activity.update(live: nil)
@@ -342,9 +382,12 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
     }
 
-    /// Looks for the trackpad again after 2, 4, and 6 seconds, then every half minute.
+    /// Looks for the trackpad again after 2, 4, and 6 seconds: after wake, one can take that long to
+    /// answer. Later arrivals come from the watcher. The search goes on every half minute only where
+    /// there's no watcher, or a trackpad is listed whose motor won't open yet.
     private func retryTrackpad() {
         trackpadRetries += 1
+        guard trackpadRetries <= 3 || trackpadWatcher == nil || !activity.trackpads.isEmpty else { return }
         let wait = trackpadRetries <= 3 ? 2 * trackpadRetries : 30
         let timer = Timer(timeInterval: TimeInterval(wait), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -359,10 +402,57 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         trackpadTimer = timer
     }
 
+    /// A start made because the preferred trackpad just answered a probe doesn't arm another probe.
+    private var probedTrackpad = false
+
+    /// After 2, 4 and 6 seconds, tries the preferred trackpad's motor, and starts over on it once it opens.
+    private func retryPreferredTrackpad(_ preferred: Trackpad, attempt: Int = 1) {
+        guard attempt <= 3 else { return }
+        let timer = Timer(timeInterval: TimeInterval(2 * attempt), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.activity.phase.isLive, let playing = self.output?.trackpad, playing.id != preferred.id else { return }
+                guard let motor = TrackpadActuator.open(preferred) else {
+                    return self.retryPreferredTrackpad(preferred, attempt: attempt + 1)
+                }
+                motor.close()
+                self.probedTrackpad = true
+                self.start(.system)
+                self.probedTrackpad = false
+            }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        trackpadTimer = timer
+    }
+
     private static let motorStopped = "The trackpad motor stopped responding."
 
     private func motorFailed(_ id: UUID) {
         guard id == sessionID else { return }
+        if diagnostics {
+            log.info("The motor of \(self.output?.trackpad?.name ?? "the trackpad", privacy: .public) refused every segment for a second")
+        }
+        // The trackpad going away, switched off or onto a cable, is a change of trackpad, not a failure.
+        // Nor is one that stops answering while another could play: out of range, or its battery flat.
+        if let playing = output?.trackpad {
+            let listed = TrackpadActuator.trackpads()
+            guard listed.contains(where: { $0.id == playing.id }) else { return start(.system) }
+            if listed.contains(where: { $0.id != playing.id && !unresponsiveTrackpads.contains($0.id) }) {
+                unresponsiveTrackpads.insert(playing.id)
+                unresponsiveTimer?.invalidate()
+                let timer = Timer(timeInterval: 30, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.unresponsiveTrackpads.isEmpty else { return }
+                        self.unresponsiveTrackpads = []
+                        self.trackpadsChanged()
+                    }
+                }
+                timer.tolerance = 3
+                RunLoop.main.add(timer, forMode: .common)
+                unresponsiveTimer = timer
+                return start(.system)
+            }
+        }
         fail(Self.motorStopped)
     }
 
@@ -372,14 +462,55 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         render()
     }
 
-    /// The trackpad output for a session or the kick test. `onFailure` runs on the main actor.
+    /// The trackpad output for a session or the kick test, on the chosen trackpad or the next one that
+    /// can play. `onFailure` runs on the main actor.
     private func makeOutput(onFailure: @escaping @MainActor () -> Void) -> TrackpadOutput {
-        let output = TrackpadOutput(settings: settings, surroundings: surroundings.state) {
+        let output = TrackpadOutput(settings: settings, surroundings: surroundings.state, trackpads: trackpadOrder()) {
             DispatchQueue.main.async { MainActor.assumeIsolated(onFailure) }
         }
         self.output = output
         activity.usesMotor = output.usesMotor
+        activity.playingTrackpad = output.trackpad
         return output
+    }
+
+    /// The trackpads to try, the chosen one first. Also brings what the setting lists up to date.
+    private func trackpadOrder() -> [Trackpad] {
+        let trackpads = TrackpadActuator.trackpads()
+        if trackpads != activity.trackpads {
+            activity.trackpads = trackpads
+            unresponsiveTrackpads = [] // A new list: whatever stopped answering may be back.
+            TrackpadOutput.forgetPaces()
+        }
+        let lidClosed = TrackpadOutput.lidIsClosed
+        if lidClosed != activity.lidClosed { activity.lidClosed = lidClosed }
+        let order = settings.trackpadChoice.order(among: trackpads, lidClosed: lidClosed)
+            .filter { !unresponsiveTrackpads.contains($0.id) }
+        if order.first != activity.nextTrackpad { activity.nextTrackpad = order.first }
+        return order
+    }
+
+    /// A trackpad came or went, the lid moved, or the choice changed: play on the one that's now first.
+    /// The chosen trackpad coming back takes over again; the one in use going away hands over to the next.
+    private func trackpadsChanged() {
+        let order = trackpadOrder()
+        let ids = order.map(\.id)
+        let changed = ids != lastTrackpadOrder
+        lastTrackpadOrder = ids
+        switch activity.phase {
+        case .noTrackpad, .failed(Self.motorStopped, _):
+            // Only for something new: opening the menu to read why it stopped mustn't start it again.
+            if changed { autoStart() }
+        case .starting, .listening:
+            // Only a change to the trackpad that plays, or to the ones that come before it, is a reason
+            // to start over: one arriving behind it changes nothing that's felt.
+            guard let output, let playing = output.trackpad?.id else { break }
+            let ahead = { (ids: [UInt64]) in Array(ids.prefix { $0 != playing }) }
+            if !ids.contains(playing) || ahead(ids) != ahead(output.order) { start(.system) }
+        default:
+            break
+        }
+        render()
     }
 
     private func settingsChanged() {
@@ -403,6 +534,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
         applyShortcut()
         if settings.checksForUpdates != (updateTimer != nil) { scheduleUpdateCheck() }
+        if settings.trackpadChoice != trackpadChoice {
+            trackpadChoice = settings.trackpadChoice
+            unresponsiveTrackpads = [] // Choosing is asking for it to be tried.
+            return trackpadsChanged()
+        }
         render()
     }
 
@@ -440,6 +576,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             pause(until: .distantFuture)
         } else {
             endPause()
+            unresponsiveTrackpads = []
             start(.system)
         }
     }
@@ -627,11 +764,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     }
 
     /// Closing or opening the lid changes which trackpad is under the hand.
-    @objc private func screensChanged() {
-        if activity.phase == .noTrackpad { return autoStart() }
-        guard activity.phase.isLive, let output, output.prefersExternal != TrackpadOutput.lidIsClosed else { return }
-        start(.system)
-    }
+    @objc private func screensChanged() { trackpadsChanged() }
 
     @objc private func suspend() {
         suspensions += 1
@@ -646,6 +779,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, suspensionsAtWake == self.suspensions else { return }
             self.suspended = false
+            self.unresponsiveTrackpads = []
+            TrackpadOutput.forgetPaces()
             // Timers count only time awake, so one set before sleep would fire late: set them again.
             self.schedulePauseEnd()
             self.scheduleUpdateCheck()
@@ -690,6 +825,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         menu.addItem(.separator())
         menu.addItem(item("Open Taptone", #selector(showMainWindow), key: "o"))
         menu.addItem(pauseItem)
+        menu.addItem(trackpadItem)
         menu.addItem(submenu("Diagnostics", [previewItem, item("Welcome…", #selector(showWelcome))]))
         menu.addItem(.separator())
         menu.addItem(item("About Taptone", #selector(showAbout)))
@@ -736,6 +872,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         guard menu === statusItem.menu else { return }
         menuIsOpen = true
         if !activity.phase.isLive { activity.device = OutputDevice.current() }
+        trackpadsChanged()
         retryAfterAccess()
         render()
     }
@@ -760,9 +897,37 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         pauseItem.isHidden = activity.phase == .preview
         pauseItem.title = activity.phase.isLive ? "Pause for 1 Hour" : activity.isPaused ? "Resume" : "Start Listening"
         pauseItem.action = activity.phase.isLive ? #selector(pauseForAnHour) : #selector(toggleHaptics)
+        renderTrackpadMenu()
         previewItem.title = activity.phase == .preview ? "Stop Demo" : "Preview Demo"
         previewItem.isEnabled = !activity.phase.isLive
         header.update(activity, settings: settings)
+    }
+
+    /// The Trackpad submenu: Automatic, the built-in one, and each external one, with a checkmark on the
+    /// choice. Hidden where there's nothing to choose.
+    private func renderTrackpadMenu() {
+        trackpadItem.isHidden = !activity.offersTrackpadChoice(settings.trackpadChoice)
+        guard !trackpadItem.isHidden, let menu = trackpadItem.submenu else { return }
+        let options = TrackpadChoice.options(saved: settings.trackpadChoice, among: activity.trackpads)
+        // Rebuilt only when the rows change: this runs while the menu is open, and new items would drop
+        // the highlight under the pointer.
+        if options != trackpadOptions || menu.items.count != options.count {
+            trackpadOptions = options
+            menu.removeAllItems()
+            for (index, option) in options.enumerated() {
+                let row = item(option.isAway ? "\(option.title) (not connected)" : option.title, #selector(chooseTrackpad))
+                row.tag = index
+                menu.addItem(row)
+            }
+        }
+        for (row, option) in zip(menu.items, options) {
+            row.state = option.choice == settings.trackpadChoice ? .on : .off
+        }
+    }
+
+    @objc private func chooseTrackpad(_ sender: NSMenuItem) {
+        guard trackpadOptions.indices.contains(sender.tag) else { return }
+        settings.trackpadChoice = trackpadOptions[sender.tag].choice
     }
 
     /// `reading` is the motor's state when the caller already has it.
@@ -794,6 +959,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     @objc private func showMainWindow() {
         if !activity.phase.isLive { activity.device = OutputDevice.current() }
+        trackpadsChanged()
         present(mainWindow)
         mainWindowShown = true
         updateLiveTimer()

@@ -7,6 +7,8 @@ import TaptoneHaptics
 struct StageView: View {
     let activity: ActivityModel
     let actions: MainView.Actions
+    /// With more than one trackpad to play on, the drawing says which one it is.
+    var namesTrackpad = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The last few kicks, so quick ones each get their ring.
     @State private var kicks: [UInt64] = []
@@ -115,7 +117,7 @@ struct StageView: View {
         case .listening(false): return "Play something on \(output)"
         case .preview: return "Generated kicks, nothing sent to the trackpad"
         case .failed(_, let needsAccess): return needsAccess ? "Allow system audio access to start" : "Press play to try again"
-        case .noTrackpad: return "Connect a Magic Trackpad, then press play"
+        case .noTrackpad: return "Connect a Magic Trackpad and listening starts"
         }
     }
 
@@ -134,6 +136,14 @@ struct StageView: View {
             .scaleEffect(1 - 0.014 * press(now: now))
         }
         .aspectRatio(1.62, contentMode: .fit)
+        .overlay(alignment: .bottomLeading) {
+            if namesTrackpad, let trackpad = activity.playingTrackpad {
+                // Short enough to stay under the wave's quiet end.
+                Text(trackpad.name).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 170, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.bottom, 10)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
         .onTapGesture(coordinateSpace: .local) { point in touch(at: point) }
         .accessibilityElement()
@@ -244,7 +254,7 @@ struct StageView: View {
     }
 
     private var padDescription: String {
-        let name = "Trackpad"
+        let name = namesTrackpad ? activity.playingTrackpad?.name ?? "Trackpad" : "Trackpad"
         guard let live = activity.live, activity.phase == .listening(hasSound: true), activity.usesMotor else {
             return "\(name): \(activity.title)"
         }

@@ -40,6 +40,13 @@ final class ActivityModel {
     /// Kicks play on the trackpad motor rather than as AppKit taps.
     var usesMotor = false
     var device: OutputDevice?
+    /// The trackpads with a motor that are connected, and whether the lid is closed over the built-in one.
+    var trackpads: [Trackpad] = []
+    var lidClosed = false
+    /// The trackpad a session or the kick test is playing on.
+    var playingTrackpad: Trackpad?
+    /// The trackpad the next session or kick test would play on.
+    var nextTrackpad: Trackpad?
     /// The output is muted or turned all the way down, so nothing reaches the trackpad.
     var outputMuted = false
     /// The motor's live state, refreshed a dozen times a second while listening.
@@ -96,6 +103,11 @@ final class ActivityModel {
     var pauseEnd: String? {
         guard let pausedUntil, pausedUntil != .distantFuture else { return nil }
         return pausedUntil.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// The trackpad setting shows only where there's something to choose, or a choice was made before.
+    func offersTrackpadChoice(_ choice: TrackpadChoice) -> Bool {
+        TrackpadActuator.isSupported && (trackpads.count >= 2 || choice != .automatic)
     }
 
     var needsAudioAccess: Bool {

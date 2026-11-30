@@ -14,18 +14,29 @@ final class TrackpadOutput {
 
     let device: OutputDevice?
     let mode: Mode
-    /// The lid was closed when this opened, so an external trackpad came first.
-    let prefersExternal: Bool
+    /// The trackpad whose motor opened, and the ones it was to try, in order: when that order changes,
+    /// another trackpad should be playing.
+    let trackpad: Trackpad?
+    let order: [UInt64]
     private let voice: MotorVoice?
     private var taps = TapRateLimiter()
     private var isMuted = false
     /// The player's kick count at the last `update`.
     private var reportedKicks = 0
+    /// The pace each trackpad's motor was found to take, by device ID, so only its first session spends
+    /// a moment finding it.
+    private static var paces: [UInt64: UInt64] = [:]
 
-    init(settings: Settings, surroundings: AudioSurroundings.State, onFailure: @escaping @Sendable () -> Void) {
+    /// The trackpads changed, or the Mac woke: what was learned may be about another device now.
+    static func forgetPaces() { paces = [:] }
+
+    /// `trackpads`: the ones to try, the chosen one first. The first whose motor opens plays.
+    init(settings: Settings, surroundings: AudioSurroundings.State, trackpads: [Trackpad],
+         onFailure: @escaping @Sendable () -> Void) {
         device = OutputDevice.current()
-        prefersExternal = Self.lidIsClosed
-        voice = MotorVoice(intensity: settings.intensity, preferExternal: prefersExternal, onFailure: onFailure)
+        order = trackpads.map(\.id)
+        voice = MotorVoice(intensity: settings.intensity, trackpads: trackpads, paces: Self.paces, onFailure: onFailure)
+        trackpad = voice?.trackpad
         // The motor's symbols loaded but no actuator opened: there's no Force Touch trackpad. Without the
         // symbols, as on a future macOS that drops them, AppKit taps still reach one.
         mode = voice != nil ? .motor : TrackpadActuator.isSupported ? .none : .taps
@@ -75,7 +86,13 @@ final class TrackpadOutput {
         if let voice { voice.player.kick() } else if mode == .taps { Self.tap() }
     }
 
-    func stop() { voice?.player.stop() }
+    func stop() {
+        guard let voice else { return }
+        // A session that ended with the motor refusing everything says nothing about its pace.
+        let reading = voice.player.reading()
+        if !reading.failed { Self.paces[voice.trackpad.id] = reading.paceNs }
+        voice.player.stop()
+    }
 
     private static func tap() {
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
@@ -94,6 +111,7 @@ final class TrackpadOutput {
 /// Analysis on the capture worker, playback on the player's thread.
 private final class MotorVoice: Sendable {
     let player: HapticPlayer
+    let trackpad: Trackpad
     private struct Tuning {
         var sensitivity = BeatDetector.Sensitivity.normal
         var followsVolume = false
@@ -105,9 +123,19 @@ private final class MotorVoice: Sendable {
     /// Only touched from `consume`, which the capture worker calls one packet at a time.
     private nonisolated(unsafe) var analyzer: HapticAnalyzer?
 
-    init?(intensity: HapticIntensity, preferExternal: Bool, onFailure: @escaping @Sendable () -> Void) {
-        guard let actuator = TrackpadActuator.open(preferExternal: preferExternal) else { return nil }
-        player = HapticPlayer(output: actuator, latencyNs: 0, intensity: intensity, onFailure: onFailure)
+    init?(intensity: HapticIntensity, trackpads: [Trackpad], paces: [UInt64: UInt64], onFailure: @escaping @Sendable () -> Void) {
+        var opened: (trackpad: Trackpad, actuator: TrackpadActuator)?
+        for trackpad in trackpads {
+            guard let actuator = TrackpadActuator.open(trackpad) else { continue }
+            opened = (trackpad, actuator)
+            break
+        }
+        guard let (trackpad, actuator) = opened else { return nil }
+        self.trackpad = trackpad
+        // The built-in trackpad takes segments as fast as they come; only an external one has a pace to find.
+        player = HapticPlayer(output: actuator, latencyNs: 0, intensity: intensity,
+                              paceNs: trackpad.isBuiltIn ? 0 : paces[trackpad.id] ?? 0, learnsPace: !trackpad.isBuiltIn,
+                              onFailure: onFailure)
     }
 
     /// A backstop: the player's thread keeps running, with the actuator open, until it's stopped. The
