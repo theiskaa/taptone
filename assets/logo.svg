@@ -2,7 +2,7 @@
   <title>Taptone</title>
   <defs>
     <linearGradient id="fill" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#4C8A6B"/><stop offset="1" stop-color="#1C3A2C"/>
+      <stop offset="0" stop-color="#4D8FF7"/><stop offset="1" stop-color="#1746B4"/>
     </linearGradient>
     <linearGradient id="sheen" x1="0" y1="100" x2="0" y2="512" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>

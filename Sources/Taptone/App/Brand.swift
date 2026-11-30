@@ -1,13 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Taptone's one color, pine, tuned for light and dark. Everything else uses system colors.
+/// Taptone's one color, a clear blue, tuned for light and dark. Everything else uses system colors.
 @MainActor
 enum Brand {
     static let tintColor = NSColor(name: "TaptoneTint") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.42, green: 0.78, blue: 0.59, alpha: 1)
-            : NSColor(srgbRed: 0.20, green: 0.48, blue: 0.36, alpha: 1)
+            ? NSColor(srgbRed: 0.40, green: 0.65, blue: 1.00, alpha: 1)
+            : NSColor(srgbRed: 0.13, green: 0.40, blue: 0.93, alpha: 1)
     }
     static let tint = Color(nsColor: tintColor)
 }

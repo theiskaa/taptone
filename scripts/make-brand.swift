@@ -1,6 +1,6 @@
 // Draws Taptone's app icon (App/AppIcon.icns) and logo (assets/logo.svg, assets/icon.png) from one set of shapes.
 // The mark is the menu bar glyph (Sources/Taptone/Menu/TouchIcon.swift) scaled up: a trackpad outline with the
-// sound wave inside, in white on a pine tile.
+// sound wave inside, in white on a blue tile.
 //
 //     swift scripts/make-brand.swift
 import AppKit
@@ -9,8 +9,8 @@ import AppKit
 
 struct Paint { let top: String, bottom: String }
 
-/// Pine, the app's tint, lit from above.
-let pine = Paint(top: "#4C8A6B", bottom: "#1C3A2C")
+/// Blue, the app's tint, lit from above.
+let blue = Paint(top: "#4D8FF7", bottom: "#1746B4")
 let white = "#FFFFFF"
 
 /// The squircle macOS icons sit in: 824 points on a 1024 canvas.
@@ -61,14 +61,14 @@ func renderIcon(pixels: Int) -> Data {
     cg.saveGState()
     cg.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 28 * scale, color: CGColor(gray: 0, alpha: 0.3))
     cg.addPath(tilePath)
-    cg.setFillColor(color(pine.bottom))
+    cg.setFillColor(color(blue.bottom))
     cg.fillPath()
     cg.restoreGState()
 
     cg.saveGState()
     cg.addPath(tilePath)
     cg.clip()
-    let fill = CGGradient(colorsSpace: space, colors: [color(pine.top), color(pine.bottom)] as CFArray, locations: [0, 1])!
+    let fill = CGGradient(colorsSpace: space, colors: [color(blue.top), color(blue.bottom)] as CFArray, locations: [0, 1])!
     cg.drawLinearGradient(fill, start: CGPoint(x: 512, y: tile.minY), end: CGPoint(x: 512, y: tile.maxY), options: [])
     // Light from above.
     let sheen = CGGradient(colorsSpace: space, colors: [color(white, 0.10), color(white, 0)] as CFArray, locations: [0, 1])!
@@ -125,7 +125,7 @@ let logo = """
   <title>Taptone</title>
   <defs>
     <linearGradient id="fill" x1="0" y1="\(f(tile.minY))" x2="0" y2="\(f(tile.maxY))" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="\(pine.top)"/><stop offset="1" stop-color="\(pine.bottom)"/>
+      <stop offset="0" stop-color="\(blue.top)"/><stop offset="1" stop-color="\(blue.bottom)"/>
     </linearGradient>
     <linearGradient id="sheen" x1="0" y1="\(f(tile.minY))" x2="0" y2="512" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="\(white)" stop-opacity="0.10"/><stop offset="1" stop-color="\(white)" stop-opacity="0"/>
