@@ -133,4 +133,44 @@ import Testing
             }
         }
     }
+
+    /// For a motor that takes segments slowly, each one lasts as long as the pace, in whole cycles, and no
+    /// longer than a segment may: bass and kicks alike.
+    @Test(arguments: [55.0, 82.41, 110, 146.83])
+    func segmentsLastAsLongAsASlowMotorNeeds(pitchHz: Double) {
+        var synth = HapticSynth(intensity: .medium)
+        synth.segmentSeconds = 0.024
+        var now: UInt64 = 1_000_000_000
+        var segments: [HapticSegment] = []
+        for step in 0..<40 {
+            guard let segment = synth.next(at: now, cue: HapticCue(timeNs: now, body: 0.8, pitchHz: pitchHz), onset: step == 20 ? 1 : nil) else {
+                now += 5_000_000
+                continue
+            }
+            segments.append(segment)
+            now += segment.durationNs
+        }
+        #expect(segments.count > 10)
+        #expect(segments.filter { $0.isKick }.count > 0)
+        for segment in segments {
+            #expect((24_000_000...40_000_000).contains(segment.durationNs), "\(segment.durationNs / 1_000_000) ms at \(segment.frequencyHz) Hz")
+            let cycles = Double(segment.durationNs) / 1e9 * segment.frequencyHz
+            #expect(abs(cycles - cycles.rounded()) < 0.01)
+        }
+    }
+
+    @Test func restFallsSilentAndLetsGoOfAKick() {
+        var synth = HapticSynth(intensity: .medium)
+        var now: UInt64 = 1_000_000_000
+        var last: HapticSegment?
+        for step in 0..<10 {
+            last = synth.next(at: now, cue: HapticCue(timeNs: now, body: 0.8, pitchHz: 55), onset: step == 8 ? 1 : nil)
+            now += last?.durationNs ?? 5_000_000
+        }
+        #expect(last?.isKick == true)
+        synth.rest(at: now)
+        let back = synth.next(at: now + 6_000_000, cue: HapticCue(timeNs: now, body: 0.8, pitchHz: 55), onset: nil)
+        #expect(back?.isKick == false)
+        #expect((back?.level ?? 1) < 0.12)
+    }
 }

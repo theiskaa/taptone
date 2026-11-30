@@ -29,6 +29,13 @@ public struct HapticSegment: Sendable, Equatable {
     public let durationNs: UInt64
     public let level: Float
     public let isKick: Bool
+
+    public init(frequencyHz: Double, durationNs: UInt64, level: Float, isKick: Bool) {
+        self.frequencyHz = frequencyHz
+        self.durationNs = durationNs
+        self.level = level
+        self.isKick = isKick
+    }
 }
 
 /// Renders the cue being heard right now into back-to-back motor segments.
@@ -49,7 +56,15 @@ public struct HapticSynth: Sendable {
     static let duckSeconds = 0.080
     static let duckDepth = 0.35
 
+    /// A segment's usual length: about this long keeps the envelope responsive.
+    public static let segmentSeconds = 0.006
+    /// The longest a segment may last.
+    public static let longestSegmentSeconds = 0.040
+
     public var intensity: HapticIntensity
+    /// How long a segment should last. A motor that takes segments more slowly than they'd usually end
+    /// gets longer ones, so the bass stays continuous; kicks then come in fewer, longer steps.
+    public var segmentSeconds = HapticSynth.segmentSeconds
     public private(set) var carrierHz = restingHz
     private var body = 0.0
     private var kick: (startNs: UInt64, strength: Double)?
@@ -72,6 +87,14 @@ public struct HapticSynth: Sendable {
             if gap < distance { (best, distance) = (candidate, gap) }
         }
         return best
+    }
+
+    /// Falls silent at once, letting go of a kick in flight: the motor is wanted for something else.
+    /// The bass comes back through its attack, as out of any rest.
+    public mutating func rest(at now: UInt64) {
+        body = 0
+        kick = nil
+        lastNs = now
     }
 
     /// `cue` is the analysis step heard now (nil when none is current); `onset` is a newly due kick.
@@ -116,8 +139,15 @@ public struct HapticSynth: Sendable {
         let level = max(bodyLevel, kickLevel)
         guard level >= Self.idleLevel else { return nil }
         let hertz = isKick ? kickHz : carrierHz
-        // Whole cycles keep consecutive segments phase-continuous. ~6 ms keeps the envelope responsive.
-        let cycles = isKick ? 1 : max(1, (0.006 * hertz).rounded())
+        // Whole cycles keep consecutive segments phase-continuous. ~6 ms keeps the envelope responsive,
+        // and a kick, one cycle at a time, follows its dive. At a slower pace, enough cycles to last it.
+        let cycles: Double
+        if segmentSeconds > Self.segmentSeconds {
+            let most = max(1, (Self.longestSegmentSeconds * hertz).rounded(.down))
+            cycles = min(most, max(1, (segmentSeconds * hertz).rounded(.up)))
+        } else {
+            cycles = isKick ? 1 : max(1, (Self.segmentSeconds * hertz).rounded())
+        }
         let duration = UInt64((cycles / hertz * 1_000_000_000).rounded())
         return HapticSegment(frequencyHz: hertz, durationNs: duration,
                              level: min(Self.maximumLevel, Float(level)), isKick: isKick)
