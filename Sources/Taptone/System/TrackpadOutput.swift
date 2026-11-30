@@ -81,6 +81,20 @@ final class TrackpadOutput {
         return (reading.kicks - reportedKicks, reading.peakLevel)
     }
 
+    /// How long the bass steps aside for a click: about the length of the click and its echo in the finger.
+    static let clickRoomNs: UInt64 = 60_000_000
+
+    /// A press, a release, or a Force Click step was seen. The motor is the trackpad's own for the click:
+    /// the driver refusing segments just then is no failure, and with `makingRoom` the bass steps aside.
+    func note(_ press: PressWatcher.Press, makingRoom: Bool) {
+        guard let player = voice?.player else { return }
+        player.notePress(down: press == .down ? true : press == .up ? false : nil)
+        if makingRoom { player.makeRoom(forNs: Self.clickRoomNs) }
+    }
+
+    /// Presses are no longer watched, so a button held now won't be seen coming up.
+    func forgetPress() { voice?.player.notePress(down: false) }
+
     /// One kick now, without audio.
     func kick() {
         if let voice { voice.player.kick() } else if mode == .taps { Self.tap() }

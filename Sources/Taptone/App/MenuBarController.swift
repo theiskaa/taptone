@@ -42,6 +42,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     /// When the last update check failed, so nothing asks again within the hour.
     private var updateFailedAt: Date?
     private var trackpadTimer: Timer?
+    /// Watches for presses while the motor plays, so the bass can step aside for the click.
+    private var pressWatcher: PressWatcher?
     /// The status menu is open, or the main window is on screen: something shows the motor's state.
     private var menuIsOpen = false
     private var mainWindowShown = false
@@ -95,6 +97,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
     private lazy var pauseItem = item("Pause for 1 Hour", #selector(pauseForAnHour))
     private lazy var previewItem = item("Preview Demo", #selector(togglePreview))
     private lazy var trackpadItem = submenu("Trackpad", [])
+    /// Off unless turned on here. Only in the menu with `--diagnostics`, while the remedy is being tried.
+    private lazy var clickRoomItem: NSMenuItem = {
+        let row = item("Make Room for Clicks", #selector(toggleClickRoom))
+        row.toolTip = "The bass pauses for a moment when you press, so the click can be felt."
+        row.isHidden = !diagnostics
+        return row
+    }()
     private lazy var mainWindow: NSWindow = {
         let window = window("Taptone", MainView(activity: activity, settings: settings, actions: .init(
             toggleHaptics: { [weak self] in self?.toggleHaptics() },
@@ -644,6 +653,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             return resumeAfterKickTest()
         }
         activity.kickTest = .running(sent: 0)
+        updatePressWatcher()
         kickTest = Task { [weak self] in
             try? await KickTest.run { number in
                 output.kick()
@@ -826,7 +836,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         menu.addItem(item("Open Taptone", #selector(showMainWindow), key: "o"))
         menu.addItem(pauseItem)
         menu.addItem(trackpadItem)
-        menu.addItem(submenu("Diagnostics", [previewItem, item("Welcome…", #selector(showWelcome))]))
+        menu.addItem(submenu("Diagnostics", [previewItem, item("Welcome…", #selector(showWelcome)), clickRoomItem]))
         menu.addItem(.separator())
         menu.addItem(item("About Taptone", #selector(showAbout)))
         menu.addItem(item("Quit Taptone", #selector(quit), key: "q"))
@@ -885,6 +895,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
 
     private func render() {
         updateLiveTimer()
+        updatePressWatcher()
+        clickRoomItem.state = settings.makesRoomForClicks ? .on : .off
         var status = "Taptone · \(activity.summary)"
         statusItem.button?.setAccessibilityLabel(status)
         // The menu only has room for "Stopped listening"; the tooltip says why.
@@ -922,6 +934,35 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         }
         for (row, option) in zip(menu.items, options) {
             row.state = option.choice == settings.trackpadChoice ? .on : .off
+        }
+    }
+
+    @objc private func toggleClickRoom() { settings.makesRoomForClicks.toggle() }
+
+    /// Presses are watched while the motor has something to play, bass or the kick test: the trackpad's
+    /// click takes the motor then, which the player must not take for a failure. With the experiment in
+    /// the Diagnostics menu on, the bass also steps aside for it. The kick test's kicks never do.
+    private func updatePressWatcher() {
+        var testing = false
+        if case .running = activity.kickTest { testing = true }
+        let playing = activity.phase == .listening(hasSound: true) && !activity.outputMuted
+        let wanted = (playing || testing) && output?.usesMotor == true
+        if wanted, pressWatcher == nil {
+            pressWatcher = PressWatcher { [weak self] press in
+                guard let self, let output = self.output else { return }
+                // Without `--diagnostics` the switch isn't in the menu, so it doesn't apply there.
+                let makingRoom = self.activity.phase.isLive && self.diagnostics && self.settings.makesRoomForClicks
+                if self.diagnostics, let reading = output.reading() {
+                    self.log.info("Press \(String(describing: press), privacy: .public): motor at \(reading.level, format: .fixed(precision: 2), privacy: .public), pace \(Double(reading.paceNs) / 1e6, format: .fixed(precision: 1), privacy: .public) ms, \(reading.refusals, privacy: .public) segments refused so far, room \(makingRoom, privacy: .public)")
+                }
+                output.note(press, makingRoom: makingRoom)
+            }
+            // A button already down, as in a drag that began in silence, would otherwise go unseen.
+            if NSEvent.pressedMouseButtons != 0 { output?.note(.down, makingRoom: false) }
+        } else if !wanted, let watcher = pressWatcher {
+            watcher.stop()
+            pressWatcher = nil
+            output?.forgetPress()
         }
     }
 

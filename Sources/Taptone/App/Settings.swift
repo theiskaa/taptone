@@ -31,6 +31,9 @@ final class Settings {
     /// When a pause ends: `.distantFuture` until resumed, nil when not paused. Survives a relaunch.
     var pausedUntil: Date? { didSet { save(pausedUntil, "pausedUntil") } }
     var didShowWelcome: Bool { didSet { save(didShowWelcome, "didShowWelcome") } }
+    /// The bass steps aside when the trackpad is pressed, so its click can be felt. Off, and only in the
+    /// Diagnostics menu, until it's shown to help: it costs a moment of bass on every click.
+    var makesRoomForClicks: Bool { didSet { save(makesRoomForClicks, "makesRoomForClicks") } }
 
     /// Bookkeeping that nothing displays, so changing it doesn't call `onChange`.
     @ObservationIgnored var lastUpdateCheck: Date? {
@@ -65,6 +68,7 @@ final class Settings {
         checksForUpdates = defaults.object(forKey: "checksForUpdates") as? Bool ?? true
         pausedUntil = (defaults.object(forKey: "pausedUntil") as? Date).flatMap { $0 > .now ? $0 : nil }
         didShowWelcome = defaults.bool(forKey: "didShowWelcome")
+        makesRoomForClicks = defaults.bool(forKey: "makesRoomForClicks")
     }
 
     func syncOffsetMs(for device: OutputDevice?) -> Int {
