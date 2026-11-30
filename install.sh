@@ -127,6 +127,13 @@ if [ "${TAPTONE_ALLOW_UNNOTARIZED:-}" != 1 ]; then
 		fail "macOS doesn't accept this build (it isn't notarized), so it wasn't installed"
 fi
 
+mkdir -p "$target"
+# Stage beside the destination, so the swap is a rename on one volume. Copied before the running
+# Taptone is quit, so a copy that fails leaves it running.
+incoming="$target/.Taptone.app.incoming.$$"
+rm -rf "$incoming"
+ditto "$staged" "$incoming" || fail "couldn't write to $target"
+
 # Quit a running Taptone, wherever it runs from, so its audio session ends cleanly and only one is left.
 running=$(pgrep -x Taptone 2>/dev/null || true)
 if [ -n "$running" ]; then
@@ -140,11 +147,6 @@ if [ -n "$running" ]; then
 	pkill -x Taptone 2>/dev/null || true
 fi
 
-mkdir -p "$target"
-# Stage beside the destination, so the swap is a rename on one volume.
-incoming="$target/.Taptone.app.incoming.$$"
-rm -rf "$incoming"
-ditto "$staged" "$incoming" || fail "couldn't write to $target"
 if [ -e "$dest" ]; then
 	previous="$target/.Taptone.app.previous.$$"
 	mv "$dest" "$previous"

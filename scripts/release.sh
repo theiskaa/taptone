@@ -185,6 +185,10 @@ mkdir "$work/unzipped"
 ditto -x -k "$zip" "$work/unzipped"
 unzipped="$work/unzipped/Taptone.app"
 codesign --verify --strict --deep "$unzipped" || fail "the app's signature is invalid"
+# install.sh accepts only what its pinned requirement accepts, so check with that very string.
+eval "$(grep -E '^(IDENTIFIER|TEAM|REQUIREMENT)=' install.sh)"
+codesign --verify --strict --deep -R="$REQUIREMENT" "$unzipped" ||
+	fail "install.sh would refuse this app: its signature doesn't meet the installer's requirement"
 codesign -d --entitlements - --xml "$unzipped" 2>/dev/null | plutil -convert json -o "$work/signed.json" -
 plutil -convert json -o "$work/wanted.json" App/Taptone.entitlements
 cmp -s "$work/signed.json" "$work/wanted.json" || fail "the app's entitlements differ from App/Taptone.entitlements"

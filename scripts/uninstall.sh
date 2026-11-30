@@ -22,6 +22,12 @@ fi
 removed=0
 for folder in "${TAPTONE_INSTALL_DIR:-}" /Applications "$HOME/Applications"; do
     [[ -n "$folder" && -d "$folder/Taptone.app" ]] || continue
+    # Only Taptone itself is removed; another app named Taptone is left alone.
+    existing=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$folder/Taptone.app/Contents/Info.plist" 2>/dev/null || true)
+    if [[ "$existing" != com.theiskaa.taptone ]]; then
+        printf 'Left %s alone: it is not Taptone.\n' "$folder/Taptone.app" >&2
+        continue
+    fi
     rm -rf -- "$folder/Taptone.app"
     printf 'Removed %s\n' "$folder/Taptone.app"
     removed=1
