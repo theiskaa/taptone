@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import TaptoneCore
 
-/// The main window: what the trackpad is doing now, then the settings, grouped like System Settings.
+/// The main window, side by side: the trackpad as it plays on the left, the settings, grouped like System
+/// Settings, on the right.
 struct MainView: View {
     struct Actions {
         let toggleHaptics: () -> Void
@@ -13,9 +14,11 @@ struct MainView: View {
         let checkForUpdates: () -> Void
     }
 
-    static let width: CGFloat = 480
-    /// Tall enough to show every setting; the window can be shorter, and then the form scrolls.
-    static let idealHeight: CGFloat = 760
+    static let stageWidth: CGFloat = 470
+    static let settingsWidth: CGFloat = 400
+    static let width = stageWidth + settingsWidth
+    /// Tall enough for the stage; the settings scroll beside it, and the window can be taller.
+    static let idealHeight: CGFloat = 580
 
     let activity: ActivityModel
     @Bindable var settings: Settings
@@ -23,90 +26,114 @@ struct MainView: View {
     @State private var opensAtLogin = LoginItem.isEnabled
 
     var body: some View {
-        Form {
-            Section {
-                LiveCard(activity: activity, actions: actions)
-                    .listRowInsets(EdgeInsets())
-            }
-            Section("Haptics") {
-                Picker("Intensity", selection: $settings.intensity) {
-                    ForEach(HapticIntensity.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!activity.usesMotor)
-                Picker("Kicks", selection: $settings.sensitivity) {
-                    ForEach(BeatDetector.Sensitivity.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Toggle(isOn: $settings.followsVolume) {
-                    Text("Follow volume")
-                    Text("Haptics get weaker as you turn the sound down. Off, they keep the same strength at any volume. Muting always stops them.")
-                }
-                .disabled(!activity.usesMotor)
-                KickTestView(activity: activity, toggle: actions.toggleKickTest,
-                             openTrackpadSettings: actions.openTrackpadSettings)
-            }
-            Section("Listening") {
-                Toggle(isOn: $settings.pausesDuringCalls) {
-                    Text("Pause during calls")
-                    Text("Haptics pause while an app uses the microphone, so voices don’t buzz the trackpad.")
-                }
-                IgnoredAppsView(apps: $settings.ignoredApps)
-            }
-            Section("Timing") {
-                LabeledContent("Output") {
-                    Text(activity.device.map { "\($0.name), \($0.connection.title)" } ?? "None")
-                }
-                LabeledContent {
-                    Stepper(value: offset, in: offsetRange, step: Settings.syncOffsetStepMs) {
-                        Text(delay).monospacedDigit()
-                    }
-                } label: {
-                    Text("Haptic delay")
-                    Text(delayNote)
-                }
-                .disabled(!activity.usesMotor)
-            }
-            Section {
-                Toggle("Open at login", isOn: $opensAtLogin)
-                    .onChange(of: opensAtLogin) { _, wanted in
-                        // Also skips the write-back below, which would otherwise undo a pending approval.
-                        guard wanted != LoginItem.isEnabled else { return }
-                        if LoginItem.set(wanted) != wanted { opensAtLogin = !wanted }
-                    }
-                Toggle(isOn: $settings.pauseShortcut) {
-                    Text("Pause shortcut")
-                    if activity.shortcutTaken {
-                        Text("Another app already uses \(HotKey.title), so it can’t pause Taptone.")
-                            .foregroundStyle(.orange)
-                    } else {
-                        Text("\(HotKey.title) pauses or resumes Taptone from any app.")
-                    }
-                }
-                Toggle(isOn: $settings.checksForUpdates) {
-                    Text("Check for updates")
-                    Text("Once a day, Taptone asks GitHub for its latest version.")
-                }
-                LabeledContent("Version \(UpdateChecker.currentVersion)") {
-                    if let update = activity.availableUpdate {
-                        Button("Get \(update.version)…", action: actions.checkForUpdates)
-                    } else {
-                        if activity.isCheckingForUpdates { ProgressView().controlSize(.small) }
-                        Button("Check Now", action: actions.checkForUpdates)
-                            .disabled(activity.isCheckingForUpdates)
-                    }
-                }
-            }
+        HStack(spacing: 0) {
+            StageView(activity: activity, actions: actions)
+                .padding(.horizontal, 26)
+                .padding(.top, 44) // Under the title bar, which the content runs beneath.
+                .padding(.bottom, 26)
+                .frame(width: Self.stageWidth)
+                .frame(maxHeight: .infinity, alignment: .top)
+            Divider()
+            settingsForm
+                .frame(width: Self.settingsWidth)
         }
-        .formStyle(.grouped)
         .tint(Brand.tint)
         .frame(width: Self.width)
-        .frame(minHeight: 420, idealHeight: Self.idealHeight, maxHeight: .infinity)
+        .frame(minHeight: 520, idealHeight: Self.idealHeight, maxHeight: .infinity)
         .onAppear { opensAtLogin = LoginItem.isEnabled }
         // Allowing a login item happens in System Settings: read it again on the way back.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             opensAtLogin = LoginItem.isEnabled
         }
+    }
+
+    /// The settings, as cards down the right: each group under its own heading.
+    private var settingsForm: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SettingsCard("Haptics", symbol: "waveform") {
+                    SettingRow("Intensity") {
+                        Picker("Intensity", selection: $settings.intensity) {
+                            ForEach(HapticIntensity.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }
+                        .segmented()
+                        .disabled(!activity.usesMotor)
+                    }
+                    RowDivider()
+                    SettingRow("Kicks") {
+                        Picker("Kicks", selection: $settings.sensitivity) {
+                            ForEach(BeatDetector.Sensitivity.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .segmented()
+                    }
+                    RowDivider()
+                    SettingRow("Follow volume", detail: "Weaker as the volume goes down. Off, full strength at any volume. Muting always stops it.") {
+                        Toggle("Follow volume", isOn: $settings.followsVolume).switched()
+                            .disabled(!activity.usesMotor)
+                    }
+                    RowDivider()
+                    KickTestView(activity: activity, toggle: actions.toggleKickTest,
+                                 openTrackpadSettings: actions.openTrackpadSettings)
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                }
+                SettingsCard("Listening", symbol: "ear") {
+                    SettingRow("Pause during calls", detail: "Pauses while an app uses the microphone, so voices don’t buzz the trackpad.") {
+                        Toggle("Pause during calls", isOn: $settings.pausesDuringCalls).switched()
+                    }
+                    RowDivider()
+                    IgnoredAppsView(apps: $settings.ignoredApps)
+                }
+                SettingsCard("Timing", symbol: "metronome") {
+                    SettingRow("Output") {
+                        Text(activity.device.map { "\($0.name), \($0.connection.title)" } ?? "None")
+                            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    RowDivider()
+                    SettingRow("Haptic delay", detail: delayNote) {
+                        HStack(spacing: 6) {
+                            Text(delay).monospacedDigit().foregroundStyle(.secondary)
+                            Stepper("Haptic delay", value: offset, in: offsetRange, step: Settings.syncOffsetStepMs).labelsHidden()
+                        }
+                    }
+                    .disabled(!activity.usesMotor)
+                }
+                SettingsCard("General", symbol: "gearshape") {
+                    SettingRow("Open at login") {
+                        Toggle("Open at login", isOn: $opensAtLogin).switched()
+                            .onChange(of: opensAtLogin) { _, wanted in
+                                // Also skips the write-back below, which would otherwise undo a pending approval.
+                                guard wanted != LoginItem.isEnabled else { return }
+                                if LoginItem.set(wanted) != wanted { opensAtLogin = !wanted }
+                            }
+                    }
+                    RowDivider()
+                    SettingRow("Pause shortcut",
+                               detail: activity.shortcutTaken ? "Another app already uses \(HotKey.title), so it can’t pause Taptone."
+                                   : "\(HotKey.title) pauses or resumes Taptone from any app.",
+                               warns: activity.shortcutTaken) {
+                        Toggle("Pause shortcut", isOn: $settings.pauseShortcut).switched()
+                    }
+                    RowDivider()
+                    SettingRow("Check for updates", detail: "Once a day, Taptone asks GitHub for its latest version.") {
+                        Toggle("Check for updates", isOn: $settings.checksForUpdates).switched()
+                    }
+                    RowDivider()
+                    SettingRow("Version \(UpdateChecker.currentVersion)") {
+                        if let update = activity.availableUpdate {
+                            Button("Get \(update.version)…", action: actions.checkForUpdates).buttonStyle(.borderedProminent)
+                        } else {
+                            if activity.isCheckingForUpdates { ProgressView().controlSize(.small) }
+                            Button("Check Now", action: actions.checkForUpdates)
+                                .disabled(activity.isCheckingForUpdates)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 40) // Under the title bar, which the content runs beneath.
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.never)
     }
 
     /// The adjustment for the output in use: each output keeps its own.
@@ -138,18 +165,95 @@ struct MainView: View {
     }
 }
 
+/// A group of settings on a card, under a small heading with its symbol.
+private struct SettingsCard<Content: View>: View {
+    private let title: String
+    private let symbol: String
+    private let content: Content
+
+    init(_ title: String, symbol: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.symbol = symbol
+        self.content = content()
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(Brand.tint)
+                    .frame(width: 16)
+                Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).kerning(0.6).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { content }
+                .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+                .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
+        }
+    }
+}
+
+/// One setting on a card: its name, a line about it, and its control at the right.
+private struct SettingRow<Control: View>: View {
+    private let title: String
+    private let detail: String?
+    private let warns: Bool
+    private let control: Control
+
+    init(_ title: String, detail: String? = nil, warns: Bool = false, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.detail = detail
+        self.warns = warns
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if let detail {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if warns { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                        Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption)
+                }
+            }
+            Spacer(minLength: 8)
+            control
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 40)
+    }
+}
+
+/// The line between two settings on a card, starting where their names do.
+private struct RowDivider: View {
+    var body: some View { Divider().padding(.leading, 14) }
+}
+
+private extension View {
+    /// A segmented picker at the right of a row, showing only its segments.
+    func segmented() -> some View { pickerStyle(.segmented).labelsHidden().fixedSize() }
+    /// A switch at the right of a row, named for VoiceOver by the toggle's own title.
+    func switched() -> some View { toggleStyle(.switch).labelsHidden().controlSize(.small) }
+}
+
 /// Apps whose audio Taptone leaves out, such as a call or a game.
 private struct IgnoredAppsView: View {
     @Binding var apps: [String]
 
     var body: some View {
-        LabeledContent {
+        SettingRow("Ignored apps", detail: "Their sound never reaches the trackpad. Safari and other WebKit browsers can’t be told apart, so they can’t be ignored.") {
             Button("Add App…", action: add)
-        } label: {
-            Text("Ignored apps")
-            Text("Their sound never reaches the trackpad. Safari and other WebKit browsers can’t be told apart, so they can’t be ignored.")
         }
         ForEach(apps, id: \.self) { id in
+            RowDivider()
             HStack(spacing: 8) {
                 Image(nsImage: Self.icon(id)).resizable().frame(width: 20, height: 20)
                 Text(Self.name(id))
@@ -162,6 +266,8 @@ private struct IgnoredAppsView: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Stop ignoring \(Self.name(id))")
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
         }
     }
 
