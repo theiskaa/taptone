@@ -1,3 +1,8 @@
+extension HapticCue {
+    /// Nothing for the motor to play: no bass worth a hum, and no kick.
+    var isSilent: Bool { onset == nil && body < HapticSynth.bodyGate }
+}
+
 /// Holds analysis cues until the audio they describe reaches the listener.
 /// Ask for the moment being heard (`now − output latency`); older cues are discarded, never replayed.
 public struct HapticTimeline: Sendable {
@@ -22,10 +27,15 @@ public struct HapticTimeline: Sendable {
         return last.timeNs &+ Self.maximumCueAgeNs < audioNs
     }
 
-    public mutating func append(_ cue: HapticCue) {
-        if let last = cues.last, cue.timeNs <= last.timeNs { return }
+    /// Returns false for a cue it leaves out: one out of order, or more silence after silence. That says
+    /// nothing new, and holding it would keep the player polling through a silent stream, such as an app
+    /// that leaves its output open, or a voice the analyzer holds back.
+    @discardableResult
+    public mutating func append(_ cue: HapticCue) -> Bool {
+        if let last = cues.last, cue.timeNs <= last.timeNs || cue.isSilent && last.isSilent { return false }
         if cues.count >= Self.capacity { cues.removeFirst(cues.count - Self.capacity + 1) }
         cues.append(cue)
+        return true
     }
 
     /// The cue describing `audioNs` and the strongest kick that became due since the last call.

@@ -82,7 +82,8 @@ public final class HapticPlayer: @unchecked Sendable {
     }
 
     public func append(_ cue: HapticCue) {
-        if shared.withLock({ state in state.timeline.append(cue); return state.wakeIfWaiting() }) { wake.signal() }
+        // A cue the timeline leaves out, as silence after silence, isn't worth waking the thread for.
+        if shared.withLock({ state in state.timeline.append(cue) && state.wakeIfWaiting() }) { wake.signal() }
     }
 
     public func setIntensity(_ intensity: HapticIntensity) { shared.withLock { $0.intensity = intensity } }

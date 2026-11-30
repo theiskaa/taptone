@@ -220,6 +220,31 @@ import Testing
         }
     }
 
+    /// Waiting for audio, the updates stop once nothing has been heard for a while, so an idle Taptone
+    /// doesn't wake the app several times a second for hours. The first sound starts them again.
+    @Test func quietUpdatesStopUntilThereIsSound() {
+        let tapMailbox = OSAllocatedUnfairLock<TapMailbox?>(initialState: nil)
+        let engine = CaptureEngine(timeouts: .init(quietUpdatesNs: 150_000_000)) {
+            try TestTap(outputPlaying: false, start: { mailbox in tapMailbox.withLock { $0 = mailbox } })
+        }
+        let updates = OSAllocatedUnfairLock<[(time: UInt64, level: Float)]>(initialState: [])
+        engine.start(id: UUID(), source: .system, sensitivity: .normal) { event in
+            if case .signal(let level, _) = event { updates.withLock { $0.append((HostClock.nowNs(), level)) } }
+        }
+        Thread.sleep(forTimeInterval: 0.9)
+        let quiet = updates.withLock { $0 }
+        #expect(!quiet.isEmpty, "Waiting for audio still says so at first")
+        #expect(quiet.count <= 4, "\(quiet.count) updates in 0.9 s of silence")
+        #expect(quiet.allSatisfy { $0.level <= -55 })
+
+        if let mailbox = tapMailbox.withLock({ $0 }) { writeSilence(to: mailbox, value: 0.2) }
+        Thread.sleep(forTimeInterval: 0.3)
+        let stopped = DispatchSemaphore(value: 0)
+        engine.shutdown { _ in stopped.signal() }
+        #expect(stopped.wait(timeout: .now() + .seconds(1)) == .success)
+        #expect(updates.withLock { $0 }.dropFirst(quiet.count).contains { $0.level > -55 })
+    }
+
     /// macOS may send zeros instead of nothing when it withholds system audio; a stream of exact
     /// zeros gets a hint, and real sound never does.
     @Test(arguments: [false, true])

@@ -30,6 +30,48 @@ import Testing
         #expect(held.allSatisfy { $0.body > 0.5 })
     }
 
+    /// A bass guitar's low strings sound more of the second or third harmonic than of the note itself.
+    /// The carrier still lands on the note, in whichever octave: the synth folds octaves.
+    @Test(arguments: [36.71, 41.2, 55.0, 82.41], [2, 3])
+    func tracksANoteLedByAHarmonic(hertz: Double, harmonic: Int) throws {
+        let cues = try analyze(seconds: 1.2) { time in
+            let sample = 0.12 * sin(2 * .pi * hertz * time) + 0.3 * sin(2 * .pi * hertz * Double(harmonic) * time + 0.7)
+            return (sample, sample)
+        }
+        let held = cues.filter { $0.timeNs >= 300_000_000 }
+        let carriers = held.compactMap(\.pitchHz).map { HapticSynth.carrier(for: $0) }
+        let expected = HapticSynth.carrier(for: hertz)
+        let inTune = carriers.filter { abs($0 - expected) / expected < 0.03 }
+        #expect(inTune.count >= held.count * 8 / 10, "\(inTune.count) of \(held.count) in tune, \(carriers.count) pitched")
+    }
+
+    /// The lowest notes of a five-string bass and of a synth sub, B0 and C1.
+    @Test(arguments: [30.87, 32.7])
+    func tracksTheLowestNotes(hertz: Double) throws {
+        let cues = try analyze(seconds: 1.2) { time in
+            let sample = 0.4 * sin(2 * .pi * hertz * time)
+            return (sample, sample)
+        }
+        let held = cues.filter { $0.timeNs >= 300_000_000 }
+        let pitched = held.compactMap(\.pitchHz)
+        #expect(pitched.count >= held.count * 9 / 10, "\(pitched.count) of \(held.count) pitched")
+        #expect(pitched.allSatisfy { abs($0 - hertz) / hertz < 0.02 })
+    }
+
+    /// A rumble has no note: its crossings only line up now and then.
+    @Test func rumbleRarelyReadsAsANote() throws {
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        var low = 0.0
+        let cues = try analyze(seconds: 6) { _ in
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let white = Double(state >> 11) / Double(1 << 53) * 2 - 1
+            low += (white - low) * 0.012 // About 90 Hz and down.
+            return (low * 3, low * 3)
+        }
+        let pitched = cues.filter { $0.pitchHz != nil }.count
+        #expect(pitched < cues.count / 5, "\(pitched) of \(cues.count) pitched")
+    }
+
     @Test func melodyAloneHasNoBassBodyOrPitch() throws {
         let cues = try analyze(seconds: 0.6) { time in
             let melody = 0.4 * sin(2 * .pi * 440 * time) + 0.2 * sin(2 * .pi * 659.25 * time)

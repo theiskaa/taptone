@@ -111,22 +111,72 @@ import Testing
         for (index, time) in kicks.enumerated() { #expect((0...0.025).contains(time - Double(index) * 0.5)) }
     }
 
+    /// Drums with nothing held under them. Between hits the low end and the rest fall silent together, as
+    /// between syllables, but a kick's weight is in the low end, so it isn't taken for a voice: every kick
+    /// lands, at tempos and sample rates that put each one somewhere else between two analysis hops.
+    @Test(arguments: [110.0, 120, 128, 140], [44_100.0, 48_000])
+    func kicksLandInDrumsAlone(bpm: Double, rate: Double) throws {
+        var noise = Noise()
+        let beat = 60 / bpm
+        let cues = try analyze(seconds: 12, rate: rate) { time in
+            let snare = (time + beat).truncatingRemainder(dividingBy: 2 * beat)
+            let hat = time.truncatingRemainder(dividingBy: beat / 2)
+            return 0.6 * kick(time.truncatingRemainder(dividingBy: beat))
+                + 0.35 * noise.next() * exp(-snare * 25) + 0.08 * noise.next() * exp(-hat * 60)
+        }
+        expectEveryKick(in: cues, every: beat, until: 12)
+    }
+
+    /// The same, with only the kick.
+    @Test(arguments: [110.0, 128, 140])
+    func kicksLandOnTheirOwn(bpm: Double) throws {
+        let beat = 60 / bpm
+        let cues = try analyze(seconds: 12) { 0.8 * kick($0.truncatingRemainder(dividingBy: beat)) }
+        expectEveryKick(in: cues, every: beat, until: 12)
+    }
+
+    /// A kick is as strong wherever its attack falls between two of the detector's 10 ms hops.
+    @Test(arguments: 0..<10)
+    func kicksAreAsStrongWhereverTheyStart(offsetMs: Int) throws {
+        let offset = Double(offsetMs) / 1_000
+        let cues = try analyze(seconds: 8.4) { time in
+            guard time >= offset else { return 0 }
+            let hit = (time - offset).truncatingRemainder(dividingBy: 0.5)
+            return 0.8 * sin(2 * .pi * 60 * hit) * exp(-hit * 38)
+        }
+        let kicks = cues.filter { $0.onset != nil && seconds($0) > 1 }
+        #expect(kicks.count == 15, "\(kicks.count) of 15 landed")
+        #expect(kicks.compactMap(\.onset).allSatisfy { $0 >= 0.75 }, "\(kicks.compactMap(\.onset))")
+    }
+
     // MARK: Helpers
 
-    private func analyze(seconds: Double, sample: (Double) -> Double) throws -> [HapticCue] {
-        var analyzer = try #require(HapticAnalyzer(sampleRate: Self.rate))
+    /// Every kick after the first two seconds lands once, within 45 ms, and nothing else does.
+    private func expectEveryKick(in cues: [HapticCue], every beat: Double, until end: Double,
+                                 sourceLocation: SourceLocation = #_sourceLocation) {
+        let kicks = cues.filter { $0.onset != nil && seconds($0) > 2 }.map(seconds)
+        let beats = stride(from: (2 / beat).rounded(.up) * beat + beat, to: end - 0.1, by: beat)
+        let landed = beats.filter { beat in kicks.contains { (beat - 0.005...beat + 0.045).contains($0) } }
+        #expect(landed.count == beats.underestimatedCount, "\(landed.count) of \(beats.underestimatedCount) landed",
+                sourceLocation: sourceLocation)
+        #expect(kicks.count <= landed.count + 1, "\(kicks.count) onsets for \(landed.count) kicks",
+                sourceLocation: sourceLocation)
+    }
+
+    private func analyze(seconds: Double, rate: Double = HapticFeelTests.rate, sample: (Double) -> Double) throws -> [HapticCue] {
+        var analyzer = try #require(HapticAnalyzer(sampleRate: rate))
         analyzer.settle()
         var cues: [HapticCue] = []
-        let frames = Int(Self.rate * seconds)
+        let frames = Int(rate * seconds)
         var stereo: [Float] = []
         stereo.reserveCapacity(960)
         for start in stride(from: 0, to: frames, by: 480) {
             stereo.removeAll(keepingCapacity: true)
             for index in start..<min(frames, start + 480) {
-                let value = Float(sample(Double(index) / Self.rate))
+                let value = Float(sample(Double(index) / rate))
                 stereo += [value, value]
             }
-            analyzer.analyze(stereo, hostTimeNs: UInt64((Double(start) / Self.rate * 1e9).rounded())) { cues.append($0) }
+            analyzer.analyze(stereo, hostTimeNs: UInt64((Double(start) / rate * 1e9).rounded())) { cues.append($0) }
         }
         return cues
     }

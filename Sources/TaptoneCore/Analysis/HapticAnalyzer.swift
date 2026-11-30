@@ -60,6 +60,8 @@ public struct HapticAnalyzer: Sendable {
     private var inHop = 0
     private var onset: Double?
     private var pending: PendingOnset?
+    /// A beat whose first window was too early in the attack to judge, waiting for the detector's next one.
+    private var early: EarlyBeat?
     /// An attack that has been decided, waiting for the next cue: its bass weight then and its scale.
     private var decided: (weight: Double, scale: Double)?
     private var warmupLeft = HapticAnalyzer.warmupHops
@@ -114,14 +116,34 @@ public struct HapticAnalyzer: Sendable {
             hopFull += Double(left * left + right * right) * 0.5
             // A kick carries real bass: the detector's band share and the envelope's bass-ratio gate reject
             // snare, hat, and melody attacks.
-            if let reading = detector.push(left: left, right: right), reading.isBeat, pending == nil,
-               let weight = envelope.weight {
-                pending = PendingOnset(weight: weight, share: Double(reading.bassShare),
-                                       startFrame: pitch.frame - attackFrames,
-                                       deadline: pitch.frame + holdFrames, peak: smoothBass)
-                decide()
+            if let reading = detector.push(left: left, right: right) {
+                let share = Double(reading.bassShare)
+                if let waiting = early {
+                    // The window after the trigger holds the attack proper: judge it there.
+                    early = nil
+                    if pending == nil, let weight = envelope.weight {
+                        pending = PendingOnset(weight: weight, share: max(waiting.share, share),
+                                               startFrame: waiting.startFrame, deadline: waiting.deadline,
+                                               peak: max(waiting.peak, smoothBass))
+                        decide()
+                    }
+                } else if reading.isBeat, pending == nil {
+                    let startFrame = pitch.frame - attackFrames
+                    let deadline = pitch.frame + holdFrames
+                    if let weight = envelope.weight, Self.dominance(share) >= 1 {
+                        pending = PendingOnset(weight: weight, share: share, startFrame: startFrame,
+                                               deadline: deadline, peak: smoothBass)
+                        decide()
+                    } else {
+                        // The detector can fire within a few milliseconds of the attack, on its click, before
+                        // the bass has filled the window or lifted the envelope. Whether that happens depends
+                        // only on where the attack falls between two hops, so wait one for the rest of it.
+                        early = EarlyBeat(share: share, startFrame: startFrame, deadline: deadline, peak: smoothBass)
+                    }
+                }
             }
             if let held = pending, smoothBass > held.peak { pending?.peak = smoothBass }
+            if let waiting = early, smoothBass > waiting.peak { early?.peak = smoothBass }
             inHop += 1
             guard inHop >= hopSize else { continue }
             inHop = 0
@@ -139,6 +161,7 @@ public struct HapticAnalyzer: Sendable {
                 warmupLeft -= 1
                 onset = nil
                 pending = nil
+                early = nil
             }
             let weight = (envelope.weight ?? 0) * speech
             let fade = habituation.update(weight: weight, pitchHz: pitch.hertz, onset: onset != nil,
@@ -207,10 +230,20 @@ private struct PendingOnset: Sendable {
     var peak: Double
 }
 
+/// A beat the detector found in a window that held too little of the attack to weigh it.
+private struct EarlyBeat: Sendable {
+    let share: Double
+    let startFrame: Int
+    let deadline: Int
+    var peak: Double
+}
+
 /// Recognizes speech by its rhythm: syllables make the low harmonics and the rest of the voice drop out
 /// together several times a second, while the low end carries under about half the power and almost nothing
 /// below 65 Hz, where voices don't reach. A note starting out of silence, bass under an independent melody,
-/// bass that dominates the mix, or bass with real depth passes untouched.
+/// bass that dominates the mix, or bass with real depth passes untouched. Drums alone drop out together too,
+/// between hits, so the balance is taken over about a second: a kick is judged with the kicks before it, not
+/// by the click that starts it.
 struct VoiceGate: Sendable {
     private let smoothStep: Double
     private let shareStep: Double
@@ -218,7 +251,8 @@ struct VoiceGate: Sendable {
     private let dipDecay: Double
     private var bass = 0.0
     private var rest = 0.0
-    /// Slow power averages, so each ratio is weighted by loudness rather than skewed by filter tails.
+    /// Power averages over about a second, so each ratio is weighted by loudness rather than skewed by filter
+    /// tails, and spans whole hits rather than the instant one begins.
     private var slowBass = 0.0
     private var slowDeep = 0.0
     private var slowFull = 0.0
@@ -235,7 +269,7 @@ struct VoiceGate: Sendable {
 
     init(hopSeconds: Double) {
         smoothStep = 1 - exp(-hopSeconds / 0.020)
-        shareStep = 1 - exp(-hopSeconds / 0.150)
+        shareStep = 1 - exp(-hopSeconds / 1.0)
         peakRelease = 30 * hopSeconds
         dipDecay = exp(-hopSeconds / 2.0)
     }

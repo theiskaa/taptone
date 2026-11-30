@@ -53,6 +53,9 @@ public final class CaptureEngine: @unchecked Sendable {
         var outputCheckNs: UInt64 = 1_000_000_000
         /// Buffers arrive every ~10 ms while audio flows; a longer gap means none is arriving.
         var receivingNs: UInt64 = 100_000_000
+        /// With nothing heard for this long, the app's chart has scrolled flat (it shows 12 seconds) and
+        /// its status says it's waiting, so the updates stop until there's sound again.
+        var quietUpdatesNs: UInt64 = 15_000_000_000
     }
 
     /// How often to drain the mailbox: briskly while audio arrives, gently while none does. The slots
@@ -174,6 +177,7 @@ public final class CaptureEngine: @unchecked Sendable {
             if receiving { session.noteSilence(now: now, after: timeouts.firstBufferNs) }
             if receiving != session.pacedFast {
                 session.pacedFast = receiving
+                session.holdsAwake = receiving
                 session.timer?.schedule(deadline: .now(), repeating: receiving ? Self.fastPace : Self.restingPace,
                                         leeway: .milliseconds(receiving ? 1 : 5))
             }
@@ -186,7 +190,7 @@ public final class CaptureEngine: @unchecked Sendable {
         } else {
             session.generateDemo(now: now)
         }
-        if isRequested(id) { session.sendUpdate(now: now) }
+        if isRequested(id) { session.sendUpdate(now: now, quietAfter: timeouts.quietUpdatesNs) }
     }
 
     /// No audio arrives while an app plays: at first, macOS likely withholds it; later, the stream stopped.
@@ -225,6 +229,7 @@ public final class CaptureEngine: @unchecked Sendable {
         guard let old = session else { return }
         session = nil
         old.timer?.cancel()
+        old.holdsAwake = false
         if let issues = old.tap?.stop(), !issues.isEmpty { cleanupIssues = issues }
     }
 }
@@ -268,6 +273,22 @@ private final class Session {
     var playingSince: UInt64?
     var nextOutputCheck: UInt64 = 0
     var pacedFast = true
+    /// While audio arrives, macOS mustn't nap the app or stretch its timers: with no window open it
+    /// otherwise may, and a late drain plays late or drops audio. The Mac can still sleep when idle.
+    var holdsAwake = false {
+        didSet {
+            guard holdsAwake != oldValue else { return }
+            if let activity { ProcessInfo.processInfo.endActivity(activity) }
+            activity = holdsAwake ? ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "Following the audio that's playing") : nil
+        }
+    }
+    private var activity: NSObjectProtocol?
+
+    deinit {
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+    }
 
     private var sampleRate = 0.0
     private var nsPerFrame = 0.0
@@ -276,6 +297,8 @@ private final class Session {
     /// Frames to ignore beats for after a reset: a fresh detector reads bass already playing as a hit.
     private var warmupFrames = 0
     private var lastUpdate: UInt64?
+    /// When an update last carried sound, or the first one went out.
+    private var lastSound: UInt64?
     private var generatedFrames = 0
 
     init(id: UUID, sensitivity: BeatDetector.Sensitivity, consumePCM: CaptureEngine.ConsumePCM?,
@@ -373,10 +396,17 @@ private final class Session {
         if reading.isBeat { beat = time }
     }
 
-    /// Reports silence too, while waiting for audio, so the app can show that it's listening.
-    func sendUpdate(now: UInt64) {
+    /// Reports silence too, while waiting for audio, so the app can show that it's listening; after
+    /// `quietAfter` of nothing but silence, not again until there's sound.
+    func sendUpdate(now: UInt64, quietAfter: UInt64) {
         if let beat, !PulseTiming.isFresh(beat, at: now) { self.beat = nil }
         guard beat != nil || lastUpdate.map({ now - $0 >= Self.updateSpacingNs }) ?? true else { return }
+        if beat != nil || level > Self.silentDBFS || lastSound == nil {
+            lastSound = now
+        } else if let lastSound, now - lastSound >= quietAfter {
+            lastUpdate = now
+            return
+        }
         report(.signal(levelDBFS: level, beatTimeNs: beat))
         level = Self.silentDBFS
         beat = nil
