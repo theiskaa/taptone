@@ -31,14 +31,20 @@ public final class AudioSurroundings {
     private static let backgroundListeners = ["com.apple.CoreSpeech", "com.apple.corespeechd", "com.apple.assistantd",
                                               "com.apple.accessibility.heard", "com.apple.SiriSetup"]
 
-    /// `onChange` runs on the main actor whenever the state changes. Keep one for the app’s lifetime.
+    /// `onChange` runs on the main actor whenever the state changes after this returns: the first state is
+    /// there to read, not announced, so a caller that reads `state` from `onChange` can't be called back
+    /// while it's still making this. Keep one for the app’s lifetime.
     public init(onChange: @escaping (State) -> Void) {
         self.onChange = onChange
         _ = listen(AudioProperty.system, kAudioHardwarePropertyDefaultOutputDevice) { $0.watchOutput() }
         _ = listen(AudioProperty.system, kAudioHardwarePropertyProcessObjectList) { $0.watchProcesses() }
         watchOutput()
         watchProcesses()
+        announces = true
     }
+
+    /// False until `init` has finished.
+    private var announces = false
 
     private func watchOutput() {
         for var listener in outputListeners {
@@ -77,7 +83,7 @@ public final class AudioSurroundings {
         )
         guard next != state else { return }
         state = next
-        onChange(next)
+        if announces { onChange(next) }
     }
 
     private func listen(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
@@ -95,14 +101,17 @@ public final class AudioSurroundings {
         return (object, address, block)
     }
 
-    /// Every audio process that could be on a call: not Taptone, whose own capture reads input, and
-    /// not the system's background listeners.
+    /// Every audio process that could be on a call: not Taptone, whose capture reads input, and not the
+    /// system's background listeners. Not another copy of Taptone either, such as one left running in
+    /// another user's session: its capture starts whenever audio plays, which would pause this one for a
+    /// call each time.
     private static func callerCandidates() -> [AudioObjectID] {
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownBundleID = Bundle.main.bundleIdentifier
         return AudioProperty.objects(AudioProperty.system, kAudioHardwarePropertyProcessObjectList).filter { process in
             guard AudioProperty.read(process, kAudioProcessPropertyPID, as: pid_t.self) != ownPID else { return false }
             guard let bundleID = AudioProperty.string(process, kAudioProcessPropertyBundleID) else { return true }
-            return !backgroundListeners.contains { bundleID.hasPrefix($0) }
+            return bundleID != ownBundleID && !backgroundListeners.contains { bundleID.hasPrefix($0) }
         }
     }
 }
