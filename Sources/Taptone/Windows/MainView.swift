@@ -80,9 +80,8 @@ struct MainView: View {
                         }
                     }
                     RowDivider()
-                    SettingRow("Follow volume", detail: "Weaker as the volume goes down. Off, full strength at any volume. Muting always stops it.") {
+                    SettingRow("Follow volume", detail: "Weaker as the volume goes down, silent when muted. Off, full strength at any volume, muted too.") {
                         Toggle("Follow volume", isOn: $settings.followsVolume).switched()
-                            .disabled(!activity.usesMotor)
                     }
                     RowDivider()
                     KickTestView(activity: activity, trackpad: offersTrackpadChoice ? activity.nextTrackpad?.spokenName : nil,

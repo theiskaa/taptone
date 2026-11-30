@@ -111,7 +111,7 @@ struct StageView: View {
         case .off where activity.inCall: return "Listening resumes when the microphone is free"
         case .off: return "Press play to listen"
         case .starting: return "Connecting to \(output)"
-        case .listening where activity.outputMuted: return "Unmute \(output) to feel the bass"
+        case .listening where activity.outputMuted: return "Turn the sound up, or turn off Follow volume"
         case .listening(true): return activity.usesMotor ? "Following the bass on \(output)" : "One tap per kick on \(output)"
         case .listening(false) where activity.hearsOnlySilence: return "If audio is playing, allow system audio access"
         case .listening(false): return "Play something on \(output)"

@@ -47,7 +47,7 @@ final class ActivityModel {
     var playingTrackpad: Trackpad?
     /// The trackpad the next session or kick test would play on.
     var nextTrackpad: Trackpad?
-    /// The output is muted or turned all the way down, so nothing reaches the trackpad.
+    /// Haptics follow the volume, and the output is muted or turned all the way down: nothing reaches the trackpad.
     var outputMuted = false
     /// The motor's live state, refreshed a dozen times a second while listening.
     private(set) var live: HapticPlayer.Reading?

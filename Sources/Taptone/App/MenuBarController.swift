@@ -138,7 +138,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             trackpadPoll = poll
         }
         activity.device = OutputDevice.current()
-        activity.outputMuted = surroundings.state.outputGain == 0
+        updateMuted()
         microphoneWasInUse = surroundings.state.microphoneInUse
         applyShortcut()
         render()
@@ -542,6 +542,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             autoStart()
         }
         applyShortcut()
+        updateMuted()
         if settings.checksForUpdates != (updateTimer != nil) { scheduleUpdateCheck() }
         if settings.trackpadChoice != trackpadChoice {
             trackpadChoice = settings.trackpadChoice
@@ -549,6 +550,16 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
             return trackpadsChanged()
         }
         render()
+    }
+
+    /// The volume silences the trackpad only while haptics follow it. Otherwise they play at any volume,
+    /// muted included. Returns whether that changed.
+    @discardableResult
+    private func updateMuted(_ state: AudioSurroundings.State? = nil) -> Bool {
+        let muted = settings.followsVolume && (state ?? surroundings.state).outputGain == 0
+        guard muted != activity.outputMuted else { return false }
+        activity.outputMuted = muted
+        return true
     }
 
     /// Volume, mute, and calls.
@@ -559,10 +570,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate, 
         output?.follow(state)
         // A new output usually arrives with its own volume: keep the one on show current while idle.
         if !activity.phase.isLive { activity.device = OutputDevice.current() }
-        if activity.outputMuted != (state.outputGain == 0) {
-            activity.outputMuted = state.outputGain == 0
-            render()
-        }
+        if updateMuted(state) { render() }
         let callStarted = state.microphoneInUse && !microphoneWasInUse
         let callEnded = !state.microphoneInUse && microphoneWasInUse
         microphoneWasInUse = state.microphoneInUse

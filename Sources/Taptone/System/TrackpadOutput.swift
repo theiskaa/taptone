@@ -20,7 +20,9 @@ final class TrackpadOutput {
     let order: [UInt64]
     private let voice: MotorVoice?
     private var taps = TapRateLimiter()
-    private var isMuted = false
+    /// The volume silences the trackpad only while haptics follow it: muted, or turned all the way down.
+    private var followsVolume = false
+    private var outputGain: Float = 1
     /// The player's kick count at the last `update`.
     private var reportedKicks = 0
     /// The pace each trackpad's motor was found to take, by device ID, so only its first session spends
@@ -53,6 +55,7 @@ final class TrackpadOutput {
     }
 
     func apply(_ settings: Settings) {
+        followsVolume = settings.followsVolume
         guard let voice else { return }
         voice.player.setIntensity(settings.intensity)
         voice.configure(sensitivity: settings.sensitivity, followsVolume: settings.followsVolume)
@@ -60,9 +63,9 @@ final class TrackpadOutput {
         voice.player.setLatency(UInt64(max(0, delay)))
     }
 
-    /// Mute silences the trackpad; with Follow volume, the volume scales what the motor hears.
+    /// With Follow volume, the volume scales what the motor hears, down to nothing when muted.
     func follow(_ surroundings: AudioSurroundings.State) {
-        isMuted = surroundings.isMuted
+        outputGain = surroundings.outputGain
         voice?.setOutput(gain: surroundings.outputGain)
     }
 
@@ -72,7 +75,7 @@ final class TrackpadOutput {
     /// Call on each capture update: kicks played since the last call, and the motor's peak level.
     func update(beat: UInt64?, now: UInt64) -> (kicks: Int, motorLevel: Float) {
         guard let voice else {
-            guard mode == .taps, !isMuted, let beat, taps.accept(beat: beat, now: now) else { return (0, 0) }
+            guard mode == .taps, !(followsVolume && outputGain == 0), let beat, taps.accept(beat: beat, now: now) else { return (0, 0) }
             Self.tap()
             return (1, 0)
         }
@@ -171,8 +174,9 @@ private final class MotorVoice: Sendable {
         let stereo = gain == 1 ? packet.stereo : packet.stereo.map { $0 * gain }
         var cues: [HapticCue] = []
         analyzer?.analyze(stereo, hostTimeNs: packet.hostTimeNs) { cues.append($0) }
-        // Muted: keep analyzing, so unmuting picks up mid-song, but play nothing.
-        if current.outputGain > 0 { cues.forEach(player.append) }
+        // Following a volume that's muted or all the way down: keep analyzing, so turning it up picks up
+        // mid-song, but play nothing. Not following it, the volume has no say, muted or not.
+        if !current.followsVolume || current.outputGain > 0 { cues.forEach(player.append) }
     }
 
     func configure(sensitivity: BeatDetector.Sensitivity, followsVolume: Bool) {
